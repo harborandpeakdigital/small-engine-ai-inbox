@@ -1,0 +1,514 @@
+'use client'
+
+import { useEffect, useMemo, useState } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
+import { supabaseBrowser } from '@/lib/supabase-browser'
+import { InboxSyncCard } from '@/components/InboxSyncCard'
+
+type InboxAccount = { id: string; email_address: string; org_id: string }
+type ThreadRow = {
+  id: string
+  subject: string | null
+  snippet: string | null
+  last_message_at: string | null
+  thread_state: {
+    status: string
+    is_lead: boolean | null
+    lead_score: number | null
+  } | null
+}
+
+type Filter = 'all' | 'leads' | 'needs_review' | 'draft_ready'
+
+type UsageStatus = {
+  tier: string
+  month_start: string
+  usage: {
+    drafts_generated: number
+    emails_sent: number
+    synced_threads: number
+  }
+  limits: {
+    drafts_generated: number | null
+    emails_sent: number | null
+    synced_threads: number | null
+  }
+  pct: {
+    drafts_generated: number | null
+    emails_sent: number | null
+  }
+  warning: { level: 'warn' | 'limit'; message: string } | null
+} | null
+
+export default function AppPage() {
+  const router = useRouter()
+  const searchParams = useSearchParams()
+  const supabase = useMemo(() => supabaseBrowser(), [])
+  const [sessionToken, setSessionToken] = useState<string | null>(null)
+
+  const [orgId, setOrgId] = useState<string | null>(null)
+  const [inboxes, setInboxes] = useState<InboxAccount[]>([])
+  const [selectedInbox, setSelectedInbox] = useState<string | null>(null)
+  const [threads, setThreads] = useState<ThreadRow[]>([])
+
+  const [usageStatus, setUsageStatus] = useState<UsageStatus>(null)
+
+  const [loading, setLoading] = useState(false)
+  const [status, setStatus] = useState<string>('')
+  const [filter, setFilter] = useState<Filter>('all')
+
+  useEffect(() => {
+    let alive = true
+
+    ;(async () => {
+      const { data } = await supabase.auth.getSession()
+      if (!alive) return
+      const token = data.session?.access_token ?? null
+      setSessionToken(token)
+      if (!token) router.replace('/app/login')
+    })()
+
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      const token = session?.access_token ?? null
+      setSessionToken(token)
+    })
+
+    return () => {
+      alive = false
+      sub.subscription.unsubscribe()
+    }
+  }, [router, supabase])
+
+  async function callApi(path: string, body?: any) {
+    const { data: sess } = await supabase.auth.getSession()
+    const token = sess.session?.access_token
+    if (!token) throw new Error('Not logged in')
+
+    const correlationId = crypto.randomUUID()
+
+    const res = await fetch(path, {
+      method: body ? 'POST' : 'GET',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'x-correlation-id': correlationId,
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    })
+
+    const text = await res.text()
+    let json: any = null
+    try {
+      json = text ? JSON.parse(text) : null
+    } catch {}
+
+    if (!res.ok) {
+      const msg = json?.error ?? `HTTP ${res.status}: ${text?.slice(0, 300) || 'No body'}`
+      const ref = json?.correlationId ?? correlationId
+      throw new Error(`${msg} (Ref: ${ref})`)
+    }
+
+    if (!json) throw new Error(`Expected JSON but got: ${text.slice(0, 120)}`)
+    return json
+  }
+
+  async function loadOrgId(): Promise<string> {
+    const { data: mem, error } = await supabase
+      .from('org_members')
+      .select('org_id')
+      .limit(1)
+      .maybeSingle()
+
+    if (error) throw new Error(error.message)
+    if (!mem?.org_id) throw new Error('No org found. Go to /app/login to onboard.')
+    setOrgId(mem.org_id)
+    return mem.org_id
+  }
+
+  async function refreshUsageStatus(oid?: string) {
+    const idToUse = oid ?? orgId
+    if (!idToUse) return
+    try {
+      const res = await callApi('/api/org/usage-status', { orgId: idToUse })
+      setUsageStatus((res?.usageStatus ?? null) as any)
+    } catch {
+      // informational
+    }
+  }
+
+  // 🔥 Stripe upgrade helper (uses callApi so auth + correlationId are included)
+  async function upgradeToGrowth() {
+    if (!orgId) {
+      setStatus('No org loaded yet.')
+      return
+    }
+
+    try {
+      setStatus('Opening secure checkout...')
+      const data = await callApi('/api/billing/create-checkout', {
+        orgId,
+        // keep it simple; you can change this later to a nicer return path
+        returnUrl: window.location.origin,
+      })
+
+      if (!data?.url) throw new Error('Checkout did not return a URL')
+      window.location.href = data.url
+    } catch (e: any) {
+      setStatus(`Upgrade failed: ${e.message}`)
+    }
+  }
+
+  async function loadInboxes() {
+    setLoading(true)
+    setStatus('Loading inboxes...')
+    try {
+      const oid = orgId ?? (await loadOrgId())
+
+      const { data, error } = await supabase
+        .from('inbox_accounts')
+        .select('id,email_address,org_id')
+        .eq('org_id', oid)
+
+      if (error) throw new Error(error.message)
+
+      const list = (data ?? []) as InboxAccount[]
+      setInboxes(list)
+      setSelectedInbox((prev) => prev ?? list[0]?.id ?? null)
+
+      setStatus(list.length ? 'Inboxes loaded.' : 'No inbox connected yet. Click “Connect Gmail”.')
+
+      // ✅ pull plan/usage after org is known
+      await refreshUsageStatus(oid)
+    } catch (e: any) {
+      setStatus(`Error: ${e.message}`)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function refreshThreads() {
+    if (!orgId) {
+      setStatus('No org loaded yet. Click “Load Inboxes” first.')
+      return
+    }
+
+    setLoading(true)
+    setStatus('Refreshing threads...')
+    try {
+      const { data: t, error } = await supabase
+        .from('threads')
+        .select('id,subject,snippet,last_message_at, thread_state:thread_state(status,is_lead,lead_score)')
+        .eq('org_id', orgId)
+        .order('last_message_at', { ascending: false })
+        .limit(100)
+
+      if (error) throw new Error(error.message)
+      setThreads((t ?? []) as any)
+      setStatus('Threads refreshed.')
+
+      await refreshUsageStatus()
+    } catch (e: any) {
+      setStatus(`Error: ${e.message}`)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function connectGmail() {
+    setLoading(true)
+    setStatus('Opening Google OAuth...')
+    try {
+      const data = await callApi('/api/gmail/auth-url')
+      if (!data.url) throw new Error('No auth URL returned')
+      window.location.href = data.url
+    } catch (e: any) {
+      setStatus(`Error: ${e.message}`)
+      setLoading(false)
+    }
+  }
+
+  async function syncNow() {
+    if (!selectedInbox) {
+      setStatus('Select an inbox first.')
+      return
+    }
+    if (!orgId) {
+      setStatus('No org loaded yet. Click “Load Inboxes” first.')
+      return
+    }
+
+    setLoading(true)
+    try {
+      setStatus('Syncing inbox...')
+      const syncRes = await callApi('/api/sync/inbox', { inboxAccountId: selectedInbox, maxThreads: 25 })
+
+      if (syncRes?.skipped) {
+        setStatus('Sync is already running (another tab/user). Try again in a moment.')
+        await refreshUsageStatus()
+        return
+      }
+
+      const warn1 = syncRes?.usageStatus?.warning?.message as string | undefined
+
+      setStatus(`Triaging... (syncedThreads=${syncRes?.syncedThreads ?? 'unknown'})${warn1 ? ` — ${warn1}` : ''}`)
+      const triageRes = await callApi('/api/triage/run', { orgId, limit: 25 })
+      const warn2 = triageRes?.usageStatus?.warning?.message as string | undefined
+
+      setStatus(`Generating drafts...${warn2 ? ` — ${warn2}` : ''}`)
+      const genRes = await callApi('/api/drafts/generate', { orgId, limit: 25 })
+      const warn3 = genRes?.usageStatus?.warning?.message as string | undefined
+
+      setStatus(`Done. Refreshing threads...${warn3 ? ` — ${warn3}` : ''}`)
+      await refreshThreads()
+
+      await refreshUsageStatus()
+    } catch (e: any) {
+      setStatus(`Error: ${e.message}`)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function signOut() {
+    await supabase.auth.signOut()
+    router.replace('/app/login')
+  }
+
+  useEffect(() => {
+    if (!sessionToken) return
+    loadInboxes()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionToken])
+
+  // ✅ Post-checkout refresh: if you return with ?upgrade=success, force refresh usage
+  useEffect(() => {
+    const u = searchParams?.get('upgrade')
+    if (u === 'success') {
+      refreshUsageStatus()
+      setStatus('Payment received. Updating plan status...')
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams])
+
+  const filteredThreads = threads.filter((t) => {
+    const st = t.thread_state
+    if (filter === 'all') return true
+    if (filter === 'leads') return st?.is_lead === true
+    if (filter === 'needs_review') return st?.status === 'needs_review'
+    if (filter === 'draft_ready') return st?.status === 'draft_ready'
+    return true
+  })
+
+  const tier = (usageStatus?.tier ?? 'starter').toLowerCase()
+  const showUpgrade = tier !== 'growth'
+
+  const planBadge = (() => {
+    const label = tier.charAt(0).toUpperCase() + tier.slice(1)
+
+    const warn = usageStatus?.warning
+    if (warn?.level === 'limit') return { text: `${label} • Limit`, bg: '#fee2e2', fg: '#991b1b' }
+    if (warn?.level === 'warn') return { text: `${label} • Warning`, bg: '#fef9c3', fg: '#854d0e' }
+    return { text: label, bg: '#f3f4f6', fg: '#374151' }
+  })()
+
+  return (
+    <div style={{ padding: 16, maxWidth: 980, margin: '0 auto', fontFamily: 'system-ui' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+        <h1 style={{ margin: 0 }}>AI Inbox MVP</h1>
+        <button onClick={signOut}>Sign out</button>
+      </div>
+
+      <p style={{ marginTop: 8, opacity: 0.85 }}>{status || 'Ready.'}</p>
+
+      {/* 🔥 Upgrade CTA (only for Starter) */}
+      {showUpgrade && orgId && (
+        <div
+          style={{
+            marginTop: 10,
+            marginBottom: 14,
+            padding: 14,
+            borderRadius: 14,
+            background: '#eef2ff',
+            border: '1px solid #c7d2fe',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ fontSize: 14, fontWeight: 650 }}>Unlock unlimited automation with Growth ($59/mo)</div>
+
+          <button
+            onClick={upgradeToGrowth}
+            style={{
+              borderRadius: 12,
+              padding: '10px 14px',
+              background: '#4f46e5',
+              color: 'white',
+              fontWeight: 700,
+              border: 'none',
+              cursor: 'pointer',
+            }}
+            disabled={loading}
+          >
+            Upgrade to Growth
+          </button>
+        </div>
+      )}
+
+      {/* ✅ Plan / Usage Strip */}
+      {orgId ? (
+        <div
+          style={{
+            marginTop: 8,
+            marginBottom: 12,
+            padding: 12,
+            border: '1px solid #e5e7eb',
+            borderRadius: 14,
+            background: 'white',
+            boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+            display: 'flex',
+            gap: 12,
+            alignItems: 'center',
+            flexWrap: 'wrap',
+          }}
+        >
+          <div
+            style={{
+              padding: '6px 10px',
+              borderRadius: 999,
+              fontSize: 12,
+              fontWeight: 700,
+              background: planBadge.bg,
+              color: planBadge.fg,
+            }}
+          >
+            {planBadge.text}
+          </div>
+
+          <div style={{ fontSize: 13, color: '#374151' }}>
+            <span style={{ color: '#6b7280' }}>This month:</span>{' '}
+            drafts {usageStatus?.usage?.drafts_generated ?? '—'}/{usageStatus?.limits?.drafts_generated ?? '—'} • sends{' '}
+            {usageStatus?.usage?.emails_sent ?? '—'}/{usageStatus?.limits?.emails_sent ?? '—'}
+          </div>
+
+          <button
+            onClick={() => refreshUsageStatus()}
+            style={{
+              marginLeft: 'auto',
+              borderRadius: 12,
+              padding: '8px 12px',
+              border: '1px solid #e5e7eb',
+              background: 'white',
+              fontWeight: 650,
+              cursor: 'pointer',
+            }}
+            disabled={loading}
+          >
+            Refresh usage
+          </button>
+
+          {usageStatus?.warning?.message ? (
+            <div
+              style={{
+                width: '100%',
+                marginTop: 8,
+                padding: 10,
+                borderRadius: 12,
+                background: usageStatus.warning.level === 'limit' ? '#fef2f2' : '#fffbeb',
+                color: usageStatus.warning.level === 'limit' ? '#991b1b' : '#854d0e',
+                border: `1px solid ${usageStatus.warning.level === 'limit' ? '#fecaca' : '#fde68a'}`,
+                fontSize: 13,
+                fontWeight: 650,
+              }}
+            >
+              {usageStatus.warning.message}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {sessionToken && selectedInbox ? (
+        <div style={{ marginTop: 12, marginBottom: 12 }}>
+          <InboxSyncCard inboxAccountId={selectedInbox} accessToken={sessionToken} />
+        </div>
+      ) : null}
+
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
+        <button onClick={loadInboxes} disabled={loading}>
+          Load Inboxes
+        </button>
+        <button onClick={connectGmail} disabled={!sessionToken || loading}>
+          Connect Gmail
+        </button>
+        <button onClick={syncNow} disabled={!selectedInbox || !orgId || loading}>
+          Sync → Triage → Draft
+        </button>
+        <button onClick={refreshThreads} disabled={!orgId || loading}>
+          Refresh Threads
+        </button>
+
+        <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
+          <span style={{ fontSize: 12, opacity: 0.8 }}>Filter:</span>
+          <select value={filter} onChange={(e) => setFilter(e.target.value as Filter)} disabled={loading}>
+            <option value="all">All</option>
+            <option value="leads">Leads</option>
+            <option value="needs_review">Needs review</option>
+            <option value="draft_ready">Draft ready</option>
+          </select>
+        </div>
+      </div>
+
+      <div style={{ marginBottom: 12 }}>
+        <label style={{ marginRight: 8 }}>Inbox:</label>
+        <select
+          value={selectedInbox ?? ''}
+          onChange={(e) => setSelectedInbox(e.target.value)}
+          disabled={loading || inboxes.length === 0}
+        >
+          <option value="" disabled>
+            Select…
+          </option>
+          {inboxes.map((i) => (
+            <option key={i.id} value={i.id}>
+              {i.email_address}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div>
+        {filteredThreads.map((t) => (
+          <div
+            key={t.id}
+            onClick={() => router.push(`/thread/${t.id}`)}
+            style={{
+              border: '1px solid #ddd',
+              padding: 12,
+              borderRadius: 10,
+              marginBottom: 10,
+              cursor: 'pointer',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
+              <div style={{ fontWeight: 650, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {t.subject ?? '(no subject)'}
+              </div>
+              <div style={{ fontSize: 12, opacity: 0.65, whiteSpace: 'nowrap' }}>
+                {t.last_message_at ? new Date(t.last_message_at).toLocaleString() : ''}
+              </div>
+            </div>
+
+            <div style={{ fontSize: 12, opacity: 0.8, marginTop: 4 }}>
+              status: {t.thread_state?.status ?? 'unknown'} | lead: {String(t.thread_state?.is_lead ?? '')} | score:{' '}
+              {t.thread_state?.lead_score ?? ''}
+            </div>
+
+            <div style={{ marginTop: 8, whiteSpace: 'pre-wrap' }}>{t.snippet}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}

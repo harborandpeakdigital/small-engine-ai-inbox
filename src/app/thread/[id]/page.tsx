@@ -1,0 +1,415 @@
+'use client'
+
+import { useEffect, useMemo, useState } from 'react'
+import { useParams, useRouter } from 'next/navigation'
+import { supabaseBrowser } from '@/lib/supabase-browser'
+
+type MessageRow = {
+  id: string
+  direction: 'inbound' | 'outbound'
+  subject: string | null
+  body_text: string | null
+  created_at: string
+}
+
+type DraftRow = {
+  id: string
+  body_text: string | null
+  status: string
+}
+
+type ThreadStateRow = {
+  thread_id: string
+  org_id: string
+  status: string | null
+  is_lead: boolean | null
+  lead_score: number | null
+  lead_type: string | null
+  urgency: string | null
+  customer_name: string | null
+  customer_phone: string | null
+  customer_address: string | null
+  job_notes: string | null
+  needs_human_review: boolean | null
+}
+
+export default function ThreadDetailPage() {
+  const { id } = useParams<{ id: string }>()
+  const router = useRouter()
+  const supabase = useMemo(() => supabaseBrowser(), [])
+
+  const [threadState, setThreadState] = useState<ThreadStateRow | null>(null)
+  const [messages, setMessages] = useState<MessageRow[]>([])
+  const [draft, setDraft] = useState<DraftRow | null>(null)
+  const [draftText, setDraftText] = useState('')
+  const [status, setStatus] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [sending, setSending] = useState(false)
+
+  useEffect(() => {
+    if (!id) return
+    load()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id])
+
+  async function load() {
+    if (!id) return
+    setLoading(true)
+    setStatus('Loading thread...')
+
+    try {
+      const { data: st, error: stErr } = await supabase
+        .from('thread_state')
+        .select(
+          'thread_id,org_id,status,is_lead,lead_score,lead_type,urgency,customer_name,customer_phone,customer_address,job_notes,needs_human_review'
+        )
+        .eq('thread_id', id)
+        .limit(1)
+        .maybeSingle()
+
+      if (stErr) throw new Error(stErr.message)
+      setThreadState((st ?? null) as any)
+
+      const { data: msgs, error: msgsErr } = await supabase
+        .from('messages')
+        .select('*')
+        .eq('thread_id', id)
+        .order('created_at', { ascending: true })
+
+      if (msgsErr) throw new Error(msgsErr.message)
+      setMessages((msgs ?? []) as any)
+
+      const { data: d, error: dErr } = await supabase
+        .from('drafts')
+        .select('*')
+        .eq('thread_id', id)
+        .eq('status', 'ready')
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle()
+
+      if (dErr) throw new Error(dErr.message)
+
+      if (d) {
+        setDraft(d as any)
+        setDraftText(d.body_text ?? '')
+      } else {
+        setDraft(null)
+        setDraftText('')
+      }
+
+      setStatus('Ready.')
+    } catch (e: any) {
+      setStatus(`Error: ${e.message}`)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function updateThreadState(patch: Partial<ThreadStateRow>) {
+    if (!threadState) return
+    setLoading(true)
+    setStatus('Updating thread state...')
+
+    try {
+      const { data: sess } = await supabase.auth.getSession()
+      const token = sess.session?.access_token
+      if (!token) throw new Error('Not logged in')
+
+      const res = await fetch('/api/thread/state', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'x-correlation-id': crypto.randomUUID(),
+        },
+        body: JSON.stringify({
+          orgId: threadState.org_id,
+          threadId: threadState.thread_id,
+          ...patch,
+        }),
+      })
+
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(json?.error ?? `Failed: ${res.status}`)
+
+      setThreadState(json.state)
+      setStatus('Saved.')
+    } catch (e: any) {
+      setStatus(`Error: ${e.message}`)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function regenerateDraft() {
+    if (!threadState) return
+
+    setLoading(true)
+    setStatus(draft ? 'Regenerating draft...' : 'Generating draft...')
+
+    try {
+      const { data: sess } = await supabase.auth.getSession()
+      const token = sess.session?.access_token
+      if (!token) throw new Error('Not logged in')
+
+      const correlationId = crypto.randomUUID()
+
+      const res = await fetch('/api/drafts/generate-one', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'x-correlation-id': correlationId,
+        },
+        body: JSON.stringify({
+          orgId: threadState.org_id,
+          threadId: threadState.thread_id,
+          force: true,
+        }),
+      })
+
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        const ref = json?.correlationId ?? correlationId
+        throw new Error(`${json?.error ?? `Failed: ${res.status}`} (Ref: ${ref})`)
+      }
+
+      const ref = json?.correlationId ?? correlationId
+      const warnMsg = json?.usageStatus?.warning?.message as string | undefined
+
+      setStatus(
+        `${json?.reused ? 'Draft loaded.' : 'Draft generated ✅'} (Ref: ${ref})` +
+          (warnMsg ? ` — ${warnMsg}` : '')
+      )
+
+      await load()
+    } catch (e: any) {
+      setStatus(`Error: ${e.message}`)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function sendDraft() {
+    if (!draft) return
+
+    setSending(true)
+    setLoading(true)
+    setStatus('Sending...')
+
+    const correlationId = crypto.randomUUID()
+
+    try {
+      const { data: sess } = await supabase.auth.getSession()
+      const token = sess.session?.access_token
+      if (!token) throw new Error('Not logged in')
+
+      const res = await fetch('/api/send/reply', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'x-correlation-id': correlationId,
+        },
+        body: JSON.stringify({
+          draftId: draft.id,
+          bodyText: draftText,
+        }),
+      })
+
+      const json = await res.json().catch(() => ({}))
+
+      if (res.status === 409) {
+        const ref = json?.correlationId ?? correlationId
+        setStatus(`Already sending (another tab/user). Ref: ${ref}`)
+        return
+      }
+
+      if (!res.ok) {
+        const ref = json?.correlationId ?? correlationId
+        const msg = json?.message ?? json?.error ?? `Failed: ${res.status}`
+        throw new Error(`${msg} (Ref: ${ref})`)
+      }
+
+      const ref = json?.correlationId ?? correlationId
+      const warnMsg = json?.usageStatus?.warning?.message as string | undefined
+
+      setStatus(`Reply sent ✅ (Ref: ${ref})` + (warnMsg ? ` — ${warnMsg}` : ''))
+      await load()
+    } catch (e: any) {
+      setStatus(`Error: ${e?.message ?? 'Unknown error'} (Ref: ${correlationId})`)
+    } finally {
+      setSending(false)
+      setLoading(false)
+    }
+  }
+
+  return (
+    <div style={{ padding: 16, maxWidth: 900, margin: '0 auto' }}>
+      {/* Contract says /app redirects to /; go straight to / to avoid confusion */}
+      <button onClick={() => router.push('/')}>← Back</button>
+
+      <h2>Thread</h2>
+      <p>{status}</p>
+
+      <div style={{ border: '1px solid #ddd', borderRadius: 10, padding: 12, marginBottom: 16 }}>
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+          <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <input
+              type="checkbox"
+              checked={threadState?.is_lead === true}
+              onChange={(e) => updateThreadState({ is_lead: e.target.checked })}
+              disabled={loading}
+            />
+            Lead
+          </label>
+
+          <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <span style={{ fontSize: 12, opacity: 0.8 }}>Score</span>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={threadState?.lead_score ?? 0}
+              onChange={(e) =>
+                setThreadState((s) => ({ ...(s ?? ({} as any)), lead_score: Number(e.target.value) }))
+              }
+              onMouseUp={() => updateThreadState({ lead_score: threadState?.lead_score ?? 0 })}
+              onTouchEnd={() => updateThreadState({ lead_score: threadState?.lead_score ?? 0 })}
+              disabled={loading}
+            />
+            <span style={{ width: 32, textAlign: 'right' }}>{threadState?.lead_score ?? 0}</span>
+          </label>
+
+          <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <span style={{ fontSize: 12, opacity: 0.8 }}>Status</span>
+            <select
+              value={threadState?.status ?? 'triaged'}
+              onChange={(e) => updateThreadState({ status: e.target.value })}
+              disabled={loading}
+            >
+              <option value="triaged">triaged</option>
+              <option value="needs_review">needs_review</option>
+              <option value="draft_ready">draft_ready</option>
+              <option value="sent">sent</option>
+              <option value="closed">closed</option>
+            </select>
+          </label>
+
+          <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <input
+              type="checkbox"
+              checked={threadState?.needs_human_review === true}
+              onChange={(e) => updateThreadState({ needs_human_review: e.target.checked })}
+              disabled={loading}
+            />
+            Needs human review
+          </label>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginTop: 12 }}>
+          <div>
+            <label style={{ display: 'block', fontSize: 12, opacity: 0.8 }}>Customer name</label>
+            <input
+              value={threadState?.customer_name ?? ''}
+              onChange={(e) =>
+                setThreadState((s) => ({ ...(s ?? ({} as any)), customer_name: e.target.value }))
+              }
+              onBlur={() => updateThreadState({ customer_name: threadState?.customer_name ?? null })}
+              style={{ width: '100%', padding: 8, marginTop: 6 }}
+              disabled={loading}
+            />
+          </div>
+
+          <div>
+            <label style={{ display: 'block', fontSize: 12, opacity: 0.8 }}>Customer phone</label>
+            <input
+              value={threadState?.customer_phone ?? ''}
+              onChange={(e) =>
+                setThreadState((s) => ({ ...(s ?? ({} as any)), customer_phone: e.target.value }))
+              }
+              onBlur={() => updateThreadState({ customer_phone: threadState?.customer_phone ?? null })}
+              style={{ width: '100%', padding: 8, marginTop: 6 }}
+              disabled={loading}
+            />
+          </div>
+
+          <div style={{ gridColumn: '1 / -1' }}>
+            <label style={{ display: 'block', fontSize: 12, opacity: 0.8 }}>Service address</label>
+            <input
+              value={threadState?.customer_address ?? ''}
+              onChange={(e) =>
+                setThreadState((s) => ({ ...(s ?? ({} as any)), customer_address: e.target.value }))
+              }
+              onBlur={() => updateThreadState({ customer_address: threadState?.customer_address ?? null })}
+              style={{ width: '100%', padding: 8, marginTop: 6 }}
+              disabled={loading}
+            />
+          </div>
+
+          <div style={{ gridColumn: '1 / -1' }}>
+            <label style={{ display: 'block', fontSize: 12, opacity: 0.8 }}>Job notes</label>
+            <textarea
+              value={threadState?.job_notes ?? ''}
+              onChange={(e) =>
+                setThreadState((s) => ({ ...(s ?? ({} as any)), job_notes: e.target.value }))
+              }
+              onBlur={() => updateThreadState({ job_notes: threadState?.job_notes ?? null })}
+              rows={3}
+              style={{ width: '100%', padding: 8, marginTop: 6 }}
+              disabled={loading}
+            />
+          </div>
+        </div>
+      </div>
+
+      <div style={{ marginTop: 16 }}>
+        <h3>Messages</h3>
+        {messages.map((msg) => (
+          <div
+            key={msg.id}
+            style={{
+              marginBottom: 12,
+              padding: 10,
+              backgroundColor: msg.direction === 'inbound' ? '#f0f0f0' : '#e3f2fd',
+              borderRadius: 6,
+            }}
+          >
+            <p style={{ fontSize: 12, opacity: 0.7 }}>
+              {msg.direction === 'inbound' ? 'From' : 'To'}: {msg.subject}
+            </p>
+            <p>{msg.body_text}</p>
+          </div>
+        ))}
+      </div>
+
+      {/* Draft area */}
+      <div style={{ marginTop: 16 }}>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
+          <h3 style={{ margin: 0 }}>Draft Reply</h3>
+          <button onClick={regenerateDraft} disabled={loading || !threadState}>
+            {draft ? 'Regenerate' : 'Generate'}
+          </button>
+        </div>
+
+        {draft ? (
+          <>
+            <textarea
+              value={draftText}
+              onChange={(e) => setDraftText(e.target.value)}
+              rows={5}
+              style={{ width: '100%', padding: 8, marginBottom: 12, marginTop: 8 }}
+              disabled={loading || sending}
+            />
+            <button onClick={sendDraft} disabled={loading || sending}>
+              {sending ? 'Sending…' : 'Send Reply'}
+            </button>
+          </>
+        ) : (
+          <p style={{ marginTop: 8, opacity: 0.8 }}>No draft yet.</p>
+        )}
+      </div>
+    </div>
+  )
+}
