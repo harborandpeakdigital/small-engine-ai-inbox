@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabaseBrowser } from '@/lib/supabase-browser'
 import { InboxSyncCard } from '@/components/InboxSyncCard'
@@ -42,7 +42,8 @@ type UsageStatus = {
 
 export default function AppPage() {
   const router = useRouter()
-  const supabase = useMemo(() => supabaseBrowser(), [])
+
+  const [mounted, setMounted] = useState(false)
   const [sessionToken, setSessionToken] = useState<string | null>(null)
 
   const [orgId, setOrgId] = useState<string | null>(null)
@@ -57,9 +58,20 @@ export default function AppPage() {
   const [filter, setFilter] = useState<Filter>('all')
 
   useEffect(() => {
+    setMounted(true)
+  }, [])
+
+  async function getSupabase() {
+    return supabaseBrowser()
+  }
+
+  useEffect(() => {
+    if (!mounted) return
+
     let alive = true
 
     ;(async () => {
+      const supabase = await getSupabase()
       const { data } = await supabase.auth.getSession()
       if (!alive) return
       const token = data.session?.access_token ?? null
@@ -67,18 +79,25 @@ export default function AppPage() {
       if (!token) router.replace('/app/login')
     })()
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
-      const token = session?.access_token ?? null
-      setSessionToken(token)
-    })
+    let unsubscribe = () => {}
+
+    ;(async () => {
+      const supabase = await getSupabase()
+      const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+        const token = session?.access_token ?? null
+        setSessionToken(token)
+      })
+      unsubscribe = () => sub.subscription.unsubscribe()
+    })()
 
     return () => {
       alive = false
-      sub.subscription.unsubscribe()
+      unsubscribe()
     }
-  }, [router, supabase])
+  }, [mounted, router])
 
   async function callApi(path: string, body?: any) {
+    const supabase = await getSupabase()
     const { data: sess } = await supabase.auth.getSession()
     const token = sess.session?.access_token
     if (!token) throw new Error('Not logged in')
@@ -112,6 +131,7 @@ export default function AppPage() {
   }
 
   async function loadOrgId(): Promise<string> {
+    const supabase = await getSupabase()
     const { data: mem, error } = await supabase
       .from('org_members')
       .select('org_id')
@@ -159,6 +179,7 @@ export default function AppPage() {
     setLoading(true)
     setStatus('Loading inboxes...')
     try {
+      const supabase = await getSupabase()
       const oid = orgId ?? (await loadOrgId())
 
       const { data, error } = await supabase
@@ -191,6 +212,7 @@ export default function AppPage() {
     setLoading(true)
     setStatus('Refreshing threads...')
     try {
+      const supabase = await getSupabase()
       const { data: t, error } = await supabase
         .from('threads')
         .select('id,subject,snippet,last_message_at, thread_state:thread_state(status,is_lead,lead_score)')
@@ -266,18 +288,19 @@ export default function AppPage() {
   }
 
   async function signOut() {
+    const supabase = await getSupabase()
     await supabase.auth.signOut()
     router.replace('/app/login')
   }
 
   useEffect(() => {
-    if (!sessionToken) return
+    if (!mounted || !sessionToken) return
     loadInboxes()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionToken])
+  }, [mounted, sessionToken])
 
   useEffect(() => {
-    if (typeof window === 'undefined') return
+    if (!mounted || typeof window === 'undefined') return
 
     const params = new URLSearchParams(window.location.search)
     const upgrade = params.get('upgrade')
@@ -287,7 +310,7 @@ export default function AppPage() {
       refreshUsageStatus()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [mounted])
 
   const filteredThreads = threads.filter((t) => {
     const st = t.thread_state
@@ -309,6 +332,10 @@ export default function AppPage() {
     if (warn?.level === 'warn') return { text: `${label} • Warning`, bg: '#fef9c3', fg: '#854d0e' }
     return { text: label, bg: '#f3f4f6', fg: '#374151' }
   })()
+
+  if (!mounted) {
+    return <div style={{ padding: 16, maxWidth: 980, margin: '0 auto', fontFamily: 'system-ui' }}>Loading...</div>
+  }
 
   return (
     <div style={{ padding: 16, maxWidth: 980, margin: '0 auto', fontFamily: 'system-ui' }}>
