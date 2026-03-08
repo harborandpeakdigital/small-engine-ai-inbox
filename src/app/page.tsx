@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { supabaseBrowser } from '@/lib/supabase-browser'
 import { InboxSyncCard } from '@/components/InboxSyncCard'
 import { ManageBillingButton } from '@/components/ManageBillingButton'
+import { ReconnectGmailButton } from '@/components/ReconnectGmailButton'
 
 type InboxAccount = { id: string; email_address: string; org_id: string }
 type ThreadRow = {
@@ -301,17 +302,26 @@ export default function AppPage() {
   }, [mounted, sessionToken])
 
   useEffect(() => {
-    if (!mounted || typeof window === 'undefined') return
+  if (!mounted || typeof window === 'undefined') return
 
-    const params = new URLSearchParams(window.location.search)
-    const upgrade = params.get('upgrade')
+  const params = new URLSearchParams(window.location.search)
+  const upgrade = params.get('upgrade')
+  const gmail = params.get('gmail')
 
-    if (upgrade === 'success') {
-      setStatus('Payment received. Updating plan status...')
-      refreshUsageStatus()
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mounted])
+  if (upgrade === 'success') {
+    setStatus('Payment received. Updating plan status...')
+    refreshUsageStatus()
+  }
+
+  if (gmail === 'connected') {
+    setStatus('Gmail connected successfully.')
+  }
+
+  if (gmail === 'reconnected') {
+    setStatus('Gmail reconnected successfully.')
+  }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+}, [mounted])
 
   const filteredThreads = threads.filter((t) => {
     const st = t.thread_state
@@ -488,23 +498,27 @@ export default function AppPage() {
         </div>
       </div>
 
-      <div style={{ marginBottom: 12 }}>
-        <label style={{ marginRight: 8 }}>Inbox:</label>
-        <select
-          value={selectedInbox ?? ''}
-          onChange={(e) => setSelectedInbox(e.target.value)}
-          disabled={loading || inboxes.length === 0}
-        >
-          <option value="" disabled>
-            Select…
-          </option>
-          {inboxes.map((i) => (
-            <option key={i.id} value={i.id}>
-              {i.email_address}
-            </option>
-          ))}
-        </select>
-      </div>
+      <div style={{ marginBottom: 12, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+  <div>
+    <label style={{ marginRight: 8 }}>Inbox:</label>
+    <select
+      value={selectedInbox ?? ''}
+      onChange={(e) => setSelectedInbox(e.target.value)}
+      disabled={loading || inboxes.length === 0}
+    >
+      <option value="" disabled>
+        Select…
+      </option>
+      {inboxes.map((i) => (
+        <option key={i.id} value={i.id}>
+          {i.email_address}
+        </option>
+      ))}
+    </select>
+  </div>
+
+  {selectedInbox ? <ReconnectGmailButton inboxAccountId={selectedInbox} /> : null}
+</div>
 
       <div>
         {filteredThreads.map((t) => (
