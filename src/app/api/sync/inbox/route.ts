@@ -5,8 +5,9 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { randomUUID } from 'crypto'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { getGmailClient } from '@/lib/gmail'
+import { getGmailClient, normalizeGmailError, GmailReconnectRequiredError } from '@/lib/gmail'
 import { getUserFromAuthHeader } from '@/lib/auth-server'
+
 
 const BodySchema = z.object({
   inboxAccountId: z.string().uuid(),
@@ -352,8 +353,10 @@ try {
         providerThreads: providerThreads.length,
         upsertedMessages,
       })
-    } catch (e: any) {
-      const msg = e?.message ?? 'Unknown sync error'
+        } catch (e: any) {
+      const normalized = normalizeGmailError(e)
+      const isReconnect = normalized instanceof GmailReconnectRequiredError
+      const msg = normalized?.message ?? 'Unknown sync error'
 
       await sb.from('inbox_sync_state').upsert({
         inbox_account_id: inbox.id,
@@ -366,14 +369,27 @@ try {
 
       await logEventSafe(sb, {
         source: 'sync',
-        event: 'sync_error',
+        event: isReconnect ? 'gmail_reconnect_required' : 'sync_error',
         severity: 'error',
         correlation_id: correlationId,
         org_id: orgId,
         user_id: userId,
-        meta: { inbox_account_id: inbox.id },
+        meta: {
+          inbox_account_id: inbox.id,
+          code: isReconnect ? normalized.code : null,
+        },
         error: msg,
       })
+
+      if (isReconnect) {
+        return json(
+          {
+            error: msg,
+            code: normalized.code,
+          },
+          { status: 401 }
+        )
+      }
 
       return json({ error: msg }, { status: 500 })
     } finally {

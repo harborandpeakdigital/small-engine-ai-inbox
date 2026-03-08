@@ -6,7 +6,12 @@ import { z } from 'zod'
 import { randomUUID } from 'crypto'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { getUserFromAuthHeader } from '@/lib/auth-server'
-import { getGmailClient, base64UrlEncode } from '@/lib/gmail'
+import {
+  getGmailClient,
+  base64UrlEncode,
+  normalizeGmailError,
+  GmailReconnectRequiredError,
+} from '@/lib/gmail'
 
 const BodySchema = z.object({
   draftId: z.string().uuid(),
@@ -243,35 +248,27 @@ export async function POST(req: Request) {
 
     const encoded = base64UrlEncode(rawEmail)
 
-    try {
-      const sent = await gmail.users.messages.send({
-        userId: 'me',
-        requestBody: {
-          raw: encoded,
-          threadId: thread.provider_thread_id,
-        },
-      })
+try {
+  const sent = await gmail.users.messages.send({
+    userId: 'me',
+    requestBody: {
+      raw: encoded,
+      threadId: thread.provider_thread_id,
+    },
+  })
 
-      providerMessageId = sent.data.id ?? null
-      if (!providerMessageId) throw new Error('Gmail send missing message id')
-      gmailSent = true
-    } catch (err: any) {
-      await logEventSafe(sb, {
-        source: 'send',
-        event: 'gmail_send_failed',
-        severity: 'error',
-        correlation_id: correlationId,
-        user_id: userId,
-        org_id: orgId,
-        meta: { draft_id: draftId, thread_id: threadId, send_request_id: sendRequestId },
-        error: err?.message ?? String(err),
-      })
+  providerMessageId = sent.data.id ?? null
+  if (!providerMessageId) throw new Error('Gmail send missing message id')
+  gmailSent = true
+} catch (e: any) {
+  if (e instanceof GmailReconnectRequiredError) {
+    await safeResetSend(sb, draftId, user.id)
+    return NextResponse.json({ error: 'Gmail reconnect required', correlationId }, { status: 401 })
+  }
+  throw e
+}
 
-      await safeResetSend(sb, draftId, user.id)
-      return NextResponse.json({ error: err?.message ?? 'Gmail send failed', correlationId }, { status: 502 })
-    }
-
-    const { data: finRows, error: finErr } = await sb.rpc('finalize_send_draft', {
+const { data: finRows, error: finErr } = await sb.rpc('finalize_send_draft', {
       p_draft_id: draftId,
       p_user_id: user.id,
       p_provider_message_id: providerMessageId,
@@ -352,7 +349,11 @@ try {
 } catch {}
 
     return NextResponse.json({ ok: true, providerMessageId, correlationId, usageStatus })
-  } catch (e: any) {
+    } catch (e: any) {
+    const normalized = normalizeGmailError(e)
+    const isReconnect = normalized instanceof GmailReconnectRequiredError
+    const msg = normalized?.message ?? 'Unknown error'
+
     // ✅ If Gmail was NOT sent yet and we have a locked draft, reset so user can retry.
     if (!gmailSent && draftId && userId) {
       await safeResetSend(sb, draftId, userId)
@@ -360,15 +361,31 @@ try {
 
     await logEventSafe(sb, {
       source: 'send',
-      event: 'unhandled_error',
+      event: isReconnect ? 'gmail_reconnect_required_unhandled' : 'unhandled_error',
       severity: 'error',
       correlation_id: correlationId,
       user_id: userId,
       org_id: orgId,
-      meta: { draft_id: draftId, thread_id: threadId, send_request_id: sendRequestId },
-      error: e?.message ?? String(e),
+      meta: {
+        draft_id: draftId,
+        thread_id: threadId,
+        send_request_id: sendRequestId,
+        code: isReconnect ? normalized.code : null,
+      },
+      error: msg,
     })
 
-    return NextResponse.json({ error: e?.message ?? 'Unknown error', correlationId }, { status: 500 })
+    if (isReconnect) {
+      return NextResponse.json(
+        {
+          error: msg,
+          code: normalized.code,
+          correlationId,
+        },
+        { status: 401 }
+      )
+    }
+
+    return NextResponse.json({ error: msg, correlationId }, { status: 500 })
   }
 }

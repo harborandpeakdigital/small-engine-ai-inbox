@@ -122,11 +122,17 @@ export default function AppPage() {
       json = text ? JSON.parse(text) : null
     } catch {}
 
-    if (!res.ok) {
-      const msg = json?.error ?? `HTTP ${res.status}: ${text?.slice(0, 300) || 'No body'}`
-      const ref = json?.correlationId ?? correlationId
-      throw new Error(`${msg} (Ref: ${ref})`)
-    }
+   if (!res.ok) {
+  const code = json?.code ?? null
+  const msg = json?.error ?? `HTTP ${res.status}: ${text?.slice(0, 300) || 'No body'}`
+  const ref = json?.correlationId ?? correlationId
+
+  if (code === 'GMAIL_RECONNECT_REQUIRED') {
+    throw new Error(`${msg} Use the "Reconnect Gmail" button and try again. (Ref: ${ref})`)
+  }
+
+  throw new Error(`${msg} (Ref: ${ref})`)
+}
 
     if (!json) throw new Error(`Expected JSON but got: ${text.slice(0, 120)}`)
     return json
