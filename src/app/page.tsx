@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { useRouter, useSearchParams } from 'next/navigation'
+import { useRouter } from 'next/navigation'
 import { supabaseBrowser } from '@/lib/supabase-browser'
 import { InboxSyncCard } from '@/components/InboxSyncCard'
 
@@ -42,7 +42,6 @@ type UsageStatus = {
 
 export default function AppPage() {
   const router = useRouter()
-  const searchParams = useSearchParams()
   const supabase = useMemo(() => supabaseBrowser(), [])
   const [sessionToken, setSessionToken] = useState<string | null>(null)
 
@@ -136,7 +135,6 @@ export default function AppPage() {
     }
   }
 
-  // 🔥 Stripe upgrade helper (uses callApi so auth + correlationId are included)
   async function upgradeToGrowth() {
     if (!orgId) {
       setStatus('No org loaded yet.')
@@ -147,7 +145,6 @@ export default function AppPage() {
       setStatus('Opening secure checkout...')
       const data = await callApi('/api/billing/create-checkout', {
         orgId,
-        // keep it simple; you can change this later to a nicer return path
         returnUrl: window.location.origin,
       })
 
@@ -177,7 +174,6 @@ export default function AppPage() {
 
       setStatus(list.length ? 'Inboxes loaded.' : 'No inbox connected yet. Click “Connect Gmail”.')
 
-      // ✅ pull plan/usage after org is known
       await refreshUsageStatus(oid)
     } catch (e: any) {
       setStatus(`Error: ${e.message}`)
@@ -280,15 +276,18 @@ export default function AppPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionToken])
 
-  // ✅ Post-checkout refresh: if you return with ?upgrade=success, force refresh usage
   useEffect(() => {
-    const u = searchParams?.get('upgrade')
-    if (u === 'success') {
-      refreshUsageStatus()
+    if (typeof window === 'undefined') return
+
+    const params = new URLSearchParams(window.location.search)
+    const upgrade = params.get('upgrade')
+
+    if (upgrade === 'success') {
       setStatus('Payment received. Updating plan status...')
+      refreshUsageStatus()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParams])
+  }, [])
 
   const filteredThreads = threads.filter((t) => {
     const st = t.thread_state
@@ -320,7 +319,6 @@ export default function AppPage() {
 
       <p style={{ marginTop: 8, opacity: 0.85 }}>{status || 'Ready.'}</p>
 
-      {/* 🔥 Upgrade CTA (only for Starter) */}
       {showUpgrade && orgId && (
         <div
           style={{
@@ -357,7 +355,6 @@ export default function AppPage() {
         </div>
       )}
 
-      {/* ✅ Plan / Usage Strip */}
       {orgId ? (
         <div
           style={{
