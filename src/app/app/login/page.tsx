@@ -41,6 +41,7 @@ export default function LoginPage() {
       setError(null)
 
       const origin = window.location.origin
+console.log('signInWithGoogle origin', origin)
 
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
