@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabaseBrowser } from '@/lib/supabase-browser'
 import { InboxSyncCard } from '@/components/InboxSyncCard'
+import { ManageBillingButton } from '@/components/ManageBillingButton'
 
 type InboxAccount = { id: string; email_address: string; org_id: string }
 type ThreadRow = {
@@ -417,21 +418,24 @@ export default function AppPage() {
             {usageStatus?.usage?.emails_sent ?? '—'}/{usageStatus?.limits?.emails_sent ?? '—'}
           </div>
 
-          <button
-            onClick={() => refreshUsageStatus()}
-            style={{
-              marginLeft: 'auto',
-              borderRadius: 12,
-              padding: '8px 12px',
-              border: '1px solid #e5e7eb',
-              background: 'white',
-              fontWeight: 650,
-              cursor: 'pointer',
-            }}
-            disabled={loading}
-          >
-            Refresh usage
-          </button>
+         <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+  <button
+    onClick={() => refreshUsageStatus()}
+    style={{
+      borderRadius: 12,
+      padding: '8px 12px',
+      border: '1px solid #e5e7eb',
+      background: 'white',
+      fontWeight: 650,
+      cursor: 'pointer',
+    }}
+    disabled={loading}
+  >
+    Refresh usage
+  </button>
+
+  {tier === 'growth' ? <ManageBillingButton orgId={orgId} /> : null}
+</div>
 
           {usageStatus?.warning?.message ? (
             <div
