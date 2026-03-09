@@ -139,18 +139,77 @@ export default function AppPage() {
   }
 
   async function loadOrgId(): Promise<string> {
-    const supabase = await getSupabase()
-    const { data: mem, error } = await supabase
-      .from('org_members')
-      .select('org_id')
-      .limit(1)
-      .maybeSingle()
+  const supabase = await getSupabase()
 
-    if (error) throw new Error(error.message)
-    if (!mem?.org_id) throw new Error('No org found. Go to /app/login to onboard.')
+  const { data: mem, error } = await supabase
+    .from('org_members')
+    .select('org_id')
+    .limit(1)
+    .maybeSingle()
+
+  if (error) throw new Error(error.message)
+
+  if (mem?.org_id) {
     setOrgId(mem.org_id)
     return mem.org_id
   }
+
+  const {
+    data: { session },
+    error: sessErr,
+  } = await supabase.auth.getSession()
+
+  if (sessErr) throw new Error(sessErr.message)
+
+  const user = session?.user
+  const token = session?.access_token
+
+  if (!user || !token) throw new Error('Not logged in')
+
+  const orgName =
+    user.user_metadata?.company_name ||
+    user.user_metadata?.full_name ||
+    user.user_metadata?.name ||
+    (user.email ? user.email.split('@')[0] : null) ||
+    'My HVAC Company'
+
+  const res = await fetch('/api/onboard', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ orgName }),
+  })
+
+  const text = await res.text()
+  let json: any = null
+  try {
+    json = text ? JSON.parse(text) : null
+  } catch {}
+
+  if (!res.ok) {
+    throw new Error(
+      json?.error
+        ? typeof json.error === 'string'
+          ? json.error
+          : JSON.stringify(json.error)
+        : 'Failed to onboard user'
+    )
+  }
+
+  const { data: mem2, error: error2 } = await supabase
+    .from('org_members')
+    .select('org_id')
+    .limit(1)
+    .maybeSingle()
+
+  if (error2) throw new Error(error2.message)
+  if (!mem2?.org_id) throw new Error('Onboarding completed but no org membership was found.')
+
+  setOrgId(mem2.org_id)
+  return mem2.org_id
+}
 
   async function refreshUsageStatus(oid?: string) {
     const idToUse = oid ?? orgId
