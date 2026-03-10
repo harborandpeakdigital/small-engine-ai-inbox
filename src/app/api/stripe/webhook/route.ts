@@ -25,7 +25,7 @@ async function updateSubscriptionFromStripeSubscription(sub: Stripe.Subscription
     .from('org_subscriptions')
     .update(updatePayload)
     .eq('stripe_customer_id', customerId)
-    .select('org_id, stripe_customer_id, stripe_subscription_id, plan, tier, status')
+    .select('org_id, stripe_customer_id, stripe_subscription_id, plan, status')
 
   if (error) {
     console.error('stripe webhook org_subscriptions update failed', {
@@ -114,11 +114,10 @@ export async function POST(req: Request) {
         .update({
           status: 'canceled',
           plan: 'starter',
-          tier: 'starter',
           updated_at: new Date().toISOString(),
         })
         .eq('stripe_customer_id', customerId)
-        .select('org_id, stripe_customer_id, stripe_subscription_id, plan, tier, status')
+        .select('org_id, stripe_customer_id, stripe_subscription_id, plan, status')
 
       if (error) {
         console.error('stripe webhook cancel update failed', {
