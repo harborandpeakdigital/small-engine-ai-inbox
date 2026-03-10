@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import { supabaseBrowser } from '@/lib/supabase-browser'
 import { ReconnectGmailButton } from '@/components/ReconnectGmailButton'
+import { FeedbackButton } from '@/components/FeedbackButton'
 
 type MessageRow = {
   id: string
@@ -15,8 +16,10 @@ type MessageRow = {
 
 type DraftRow = {
   id: string
+  subject: string | null
   body_text: string | null
   status: string
+  created_at: string
 }
 
 type ThreadStateRow = {
@@ -42,6 +45,7 @@ export default function ThreadDetailPage() {
   const [threadState, setThreadState] = useState<ThreadStateRow | null>(null)
   const [messages, setMessages] = useState<MessageRow[]>([])
   const [draft, setDraft] = useState<DraftRow | null>(null)
+  const [draftSubject, setDraftSubject] = useState('')
   const [draftText, setDraftText] = useState('')
   const [status, setStatus] = useState('')
   const [loading, setLoading] = useState(false)
@@ -118,9 +122,11 @@ export default function ThreadDetailPage() {
 
       if (d) {
         setDraft(d as any)
+        setDraftSubject(d.subject ?? '')
         setDraftText(d.body_text ?? '')
       } else {
         setDraft(null)
+        setDraftSubject('')
         setDraftText('')
       }
 
@@ -170,6 +176,11 @@ export default function ThreadDetailPage() {
 
   async function regenerateDraft() {
     if (!threadState) return
+
+    if (draft) {
+      const ok = window.confirm('This will replace the current ready draft. Continue?')
+      if (!ok) return
+    }
 
     setLoading(true)
     setStatus(draft ? 'Regenerating draft...' : 'Generating draft...')
@@ -284,12 +295,101 @@ export default function ThreadDetailPage() {
     }
   }
 
+  const leadScore = threadState?.lead_score ?? 0
+
+  const scoreBadge = (() => {
+    if (leadScore >= 80) return { bg: '#dcfce7', fg: '#166534', label: `Hot lead • ${leadScore}` }
+    if (leadScore >= 50) return { bg: '#fef3c7', fg: '#92400e', label: `Warm lead • ${leadScore}` }
+    return { bg: '#f3f4f6', fg: '#374151', label: `Lead score • ${leadScore}` }
+  })()
+
   return (
     <div style={{ padding: 16, maxWidth: 900, margin: '0 auto' }}>
       <button onClick={() => router.push('/')}>← Back</button>
 
       <h2>Thread</h2>
       <p>{status}</p>
+
+      <div style={{ marginBottom: 12 }}>
+        <FeedbackButton variant="subtle" />
+      </div>
+
+      {threadState ? (
+        <div
+          style={{
+            border: '1px solid #e5e7eb',
+            borderRadius: 12,
+            padding: 12,
+            marginBottom: 16,
+            background: 'white',
+            boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 10,
+              flexWrap: 'wrap',
+              marginBottom: 10,
+            }}
+          >
+            <div style={{ fontSize: 15, fontWeight: 700 }}>Lead Summary</div>
+
+            <div
+              style={{
+                padding: '6px 10px',
+                borderRadius: 999,
+                background: scoreBadge.bg,
+                color: scoreBadge.fg,
+                fontSize: 12,
+                fontWeight: 700,
+              }}
+            >
+              {scoreBadge.label}
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              gap: 10,
+            }}
+          >
+            <div>
+              <div style={{ fontSize: 12, color: '#6b7280' }}>Customer</div>
+              <div style={{ fontSize: 14, fontWeight: 600 }}>{threadState.customer_name || '—'}</div>
+            </div>
+
+            <div>
+              <div style={{ fontSize: 12, color: '#6b7280' }}>Phone</div>
+              <div style={{ fontSize: 14, fontWeight: 600 }}>{threadState.customer_phone || '—'}</div>
+            </div>
+
+            <div>
+              <div style={{ fontSize: 12, color: '#6b7280' }}>Lead type</div>
+              <div style={{ fontSize: 14, fontWeight: 600 }}>{threadState.lead_type || '—'}</div>
+            </div>
+
+            <div>
+              <div style={{ fontSize: 12, color: '#6b7280' }}>Urgency</div>
+              <div style={{ fontSize: 14, fontWeight: 600 }}>{threadState.urgency || '—'}</div>
+            </div>
+
+            <div style={{ gridColumn: '1 / -1' }}>
+              <div style={{ fontSize: 12, color: '#6b7280' }}>Service address</div>
+              <div style={{ fontSize: 14, fontWeight: 600 }}>{threadState.customer_address || '—'}</div>
+            </div>
+
+            <div style={{ gridColumn: '1 / -1' }}>
+              <div style={{ fontSize: 12, color: '#6b7280' }}>Job notes</div>
+              <div style={{ fontSize: 14, whiteSpace: 'pre-wrap' }}>{threadState.job_notes || '—'}</div>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       <div style={{ border: '1px solid #ddd', borderRadius: 10, padding: 12, marginBottom: 16 }}>
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -444,6 +544,26 @@ export default function ThreadDetailPage() {
         >
           Replying as: <span style={{ fontWeight: 700 }}>{companyName || 'Your company'}</span>
         </div>
+
+        {draft ? (
+          <div
+            style={{
+              marginTop: 8,
+              marginBottom: 10,
+              padding: '10px 12px',
+              borderRadius: 10,
+              background: '#f9fafb',
+              border: '1px solid #e5e7eb',
+            }}
+          >
+            <div style={{ fontSize: 12, color: '#6b7280', marginBottom: 6 }}>
+              AI Draft • Generated {draft.created_at ? new Date(draft.created_at).toLocaleString() : '—'}
+            </div>
+
+            <div style={{ fontSize: 12, color: '#6b7280', marginBottom: 4 }}>Subject</div>
+            <div style={{ fontSize: 14, fontWeight: 600 }}>{draftSubject || '(no subject)'}</div>
+          </div>
+        ) : null}
 
         {inboxAccountId ? (
           <div style={{ marginBottom: 10 }}>

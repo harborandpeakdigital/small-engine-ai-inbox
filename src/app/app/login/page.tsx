@@ -77,8 +77,7 @@ export default function LoginPage() {
         minHeight: '100vh',
         display: 'grid',
         gridTemplateColumns: '1.1fr 0.9fr',
-        background:
-          'linear-gradient(135deg, #eef2ff 0%, #f8fafc 45%, #ffffff 100%)',
+        background: 'linear-gradient(135deg, #eef2ff 0%, #f8fafc 45%, #ffffff 100%)',
       }}
     >
       <div
@@ -126,9 +125,8 @@ export default function LoginPage() {
             maxWidth: 650,
           }}
         >
-          HVAC AI Inbox connects your Gmail, syncs inbound threads, flags likely
-          leads, drafts replies, and keeps your team moving without letting hot
-          jobs sit unanswered.
+          HVAC AI Inbox connects your Gmail, syncs inbound threads, flags likely leads, drafts replies, and keeps your
+          team moving without letting hot jobs sit unanswered.
         </p>
 
         <div
@@ -180,9 +178,19 @@ export default function LoginPage() {
             {loading ? 'Opening Google sign-in...' : 'Sign in with Google'}
           </button>
 
-          <div style={{ fontSize: 13, color: '#6b7280' }}>
-            Beta access available now
-          </div>
+          <div style={{ fontSize: 13, color: '#6b7280' }}>Beta access available now</div>
+        </div>
+
+        <div
+          style={{
+            marginTop: 14,
+            fontSize: 13,
+            color: '#6b7280',
+            maxWidth: 620,
+            lineHeight: 1.5,
+          }}
+        >
+          AI drafts are suggestions for review. Replies are only sent when your team clicks send.
         </div>
 
         {error ? (
@@ -201,6 +209,25 @@ export default function LoginPage() {
             {error}
           </div>
         ) : null}
+
+        <div
+          style={{
+            marginTop: 28,
+            fontSize: 13,
+            color: '#6b7280',
+            display: 'flex',
+            gap: 14,
+            flexWrap: 'wrap',
+            alignItems: 'center',
+          }}
+        >
+          <a href="/privacy" style={{ color: 'inherit' }}>
+            Privacy Policy
+          </a>
+          <a href="/terms" style={{ color: 'inherit' }}>
+            Terms of Service
+          </a>
+        </div>
       </div>
 
       <div
@@ -310,9 +337,7 @@ function FeatureRow({ title, body }: { title: string; body: string }) {
       />
       <div>
         <div style={{ fontWeight: 750, fontSize: 16 }}>{title}</div>
-        <div style={{ fontSize: 15, color: '#4b5563', marginTop: 4, lineHeight: 1.55 }}>
-          {body}
-        </div>
+        <div style={{ fontSize: 15, color: '#4b5563', marginTop: 4, lineHeight: 1.55 }}>{body}</div>
       </div>
     </div>
   )
@@ -347,9 +372,7 @@ function MockThread({
         <div style={{ fontWeight: 700, fontSize: 14 }}>{subject}</div>
         <div style={{ fontSize: 12, color: '#4f46e5', fontWeight: 700 }}>{meta}</div>
       </div>
-      <div style={{ marginTop: 8, fontSize: 13, color: '#6b7280', lineHeight: 1.5 }}>
-        {snippet}
-      </div>
+      <div style={{ marginTop: 8, fontSize: 13, color: '#6b7280', lineHeight: 1.5 }}>{snippet}</div>
     </div>
   )
 }

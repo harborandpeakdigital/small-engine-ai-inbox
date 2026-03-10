@@ -6,6 +6,7 @@ import { supabaseBrowser } from '@/lib/supabase-browser'
 import { InboxSyncCard } from '@/components/InboxSyncCard'
 import { ManageBillingButton } from '@/components/ManageBillingButton'
 import { ReconnectGmailButton } from '@/components/ReconnectGmailButton'
+import { FeedbackButton } from '@/components/FeedbackButton'
 
 type InboxAccount = { id: string; email_address: string; org_id: string }
 type ThreadRow = {
@@ -42,6 +43,14 @@ type UsageStatus = {
   warning: { level: 'warn' | 'limit'; message: string } | null
 } | null
 
+type InboxSyncState = {
+  inbox_account_id: string
+  status: string | null
+  started_at: string | null
+  finished_at: string | null
+  last_error: string | null
+} | null
+
 export default function AppPage() {
   const router = useRouter()
 
@@ -53,11 +62,13 @@ export default function AppPage() {
   const [orgNameInput, setOrgNameInput] = useState('')
   const [savingOrgName, setSavingOrgName] = useState(false)
   const [orgNameMessage, setOrgNameMessage] = useState('')
+
   const [inboxes, setInboxes] = useState<InboxAccount[]>([])
   const [selectedInbox, setSelectedInbox] = useState<string | null>(null)
   const [threads, setThreads] = useState<ThreadRow[]>([])
 
   const [usageStatus, setUsageStatus] = useState<UsageStatus>(null)
+  const [syncState, setSyncState] = useState<InboxSyncState>(null)
 
   const [loading, setLoading] = useState(false)
   const [status, setStatus] = useState<string>('')
@@ -187,7 +198,7 @@ export default function AppPage() {
 
     if (!user || !token) throw new Error('Not logged in')
 
-    const orgName =
+    const derivedOrgName =
       user.user_metadata?.company_name ||
       user.user_metadata?.full_name ||
       user.user_metadata?.name ||
@@ -200,7 +211,7 @@ export default function AppPage() {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ orgName }),
+      body: JSON.stringify({ orgName: derivedOrgName }),
     })
 
     const text = await res.text()
@@ -317,6 +328,21 @@ export default function AppPage() {
     }
   }
 
+  async function loadSelectedInboxSyncState(inboxAccountId: string) {
+    const supabase = await getSupabase()
+
+    const { data, error } = await supabase
+      .from('inbox_sync_state')
+      .select('inbox_account_id,status,started_at,finished_at,last_error')
+      .eq('inbox_account_id', inboxAccountId)
+      .limit(1)
+      .maybeSingle()
+
+    if (error) throw new Error(error.message)
+
+    setSyncState((data ?? null) as any)
+  }
+
   async function refreshThreads() {
     if (!orgId) {
       setStatus('No org loaded yet. Click “Load Inboxes” first.')
@@ -376,6 +402,7 @@ export default function AppPage() {
 
       if (syncRes?.skipped) {
         setStatus('Sync is already running (another tab/user). Try again in a moment.')
+        await loadSelectedInboxSyncState(selectedInbox)
         await refreshUsageStatus()
         return
       }
@@ -392,7 +419,7 @@ export default function AppPage() {
 
       setStatus(`Done. Refreshing threads...${warn3 ? ` — ${warn3}` : ''}`)
       await refreshThreads()
-
+      await loadSelectedInboxSyncState(selectedInbox)
       await refreshUsageStatus()
     } catch (e: any) {
       setStatus(`Error: ${e.message}`)
@@ -435,6 +462,18 @@ export default function AppPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mounted])
 
+  useEffect(() => {
+    if (!selectedInbox) {
+      setSyncState(null)
+      return
+    }
+
+    loadSelectedInboxSyncState(selectedInbox).catch(() => {
+      setSyncState(null)
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedInbox])
+
   const filteredThreads = threads.filter((t) => {
     const st = t.thread_state
     if (filter === 'all') return true
@@ -443,6 +482,11 @@ export default function AppPage() {
     if (filter === 'draft_ready') return st?.status === 'draft_ready'
     return true
   })
+
+  const totalThreads = threads.length
+  const totalLeads = threads.filter((t) => t.thread_state?.is_lead === true).length
+  const totalNeedsReview = threads.filter((t) => t.thread_state?.status === 'needs_review').length
+  const totalDraftReady = threads.filter((t) => t.thread_state?.status === 'draft_ready').length
 
   const tier = (usageStatus?.tier ?? 'starter').toLowerCase()
   const showUpgrade = tier !== 'growth'
@@ -651,6 +695,21 @@ export default function AppPage() {
         </div>
       ) : null}
 
+      <div
+        style={{
+          marginTop: 8,
+          marginBottom: 12,
+          padding: '10px 12px',
+          borderRadius: 12,
+          background: '#f9fafb',
+          border: '1px solid #e5e7eb',
+          fontSize: 13,
+          color: '#374151',
+        }}
+      >
+        AI drafts are suggestions for review. Replies are only sent when you click <strong>Send Reply</strong>.
+      </div>
+
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
         <button onClick={loadInboxes} disabled={loading}>
           Load Inboxes
@@ -664,6 +723,7 @@ export default function AppPage() {
         <button onClick={refreshThreads} disabled={!orgId || loading}>
           Refresh Threads
         </button>
+                <FeedbackButton variant="subtle" />
 
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
           <span style={{ fontSize: 12, opacity: 0.8 }}>Filter:</span>
@@ -676,58 +736,212 @@ export default function AppPage() {
         </div>
       </div>
 
-      <div style={{ marginBottom: 12, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-        <div>
-          <label style={{ marginRight: 8 }}>Inbox:</label>
-          <select
-            value={selectedInbox ?? ''}
-            onChange={(e) => setSelectedInbox(e.target.value)}
-            disabled={loading || inboxes.length === 0}
-          >
-            <option value="" disabled>
-              Select…
-            </option>
-            {inboxes.map((i) => (
-              <option key={i.id} value={i.id}>
-                {i.email_address}
+      <div style={{ marginBottom: 12 }}>
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+          <div>
+            <label style={{ marginRight: 8 }}>Inbox:</label>
+            <select
+              value={selectedInbox ?? ''}
+              onChange={(e) => setSelectedInbox(e.target.value)}
+              disabled={loading || inboxes.length === 0}
+            >
+              <option value="" disabled>
+                Select…
               </option>
-            ))}
-          </select>
+              {inboxes.map((i) => (
+                <option key={i.id} value={i.id}>
+                  {i.email_address}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {selectedInbox ? <ReconnectGmailButton inboxAccountId={selectedInbox} /> : null}
         </div>
 
-        {selectedInbox ? <ReconnectGmailButton inboxAccountId={selectedInbox} /> : null}
+        {selectedInbox && syncState ? (
+          <div
+            style={{
+              marginTop: 8,
+              padding: '8px 10px',
+              borderRadius: 10,
+              background: '#f9fafb',
+              border: '1px solid #e5e7eb',
+              fontSize: 13,
+              color: '#374151',
+            }}
+          >
+            <div>
+              Sync status: <strong>{syncState.status ?? 'unknown'}</strong>
+            </div>
+            <div>
+              Last started:{' '}
+              <strong>
+                {syncState.started_at ? new Date(syncState.started_at).toLocaleString() : '—'}
+              </strong>
+            </div>
+            <div>
+              Last finished:{' '}
+              <strong>
+                {syncState.finished_at ? new Date(syncState.finished_at).toLocaleString() : '—'}
+              </strong>
+            </div>
+            {syncState.last_error ? (
+              <div style={{ marginTop: 4, color: '#991b1b' }}>
+                Last error: {syncState.last_error}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+          gap: 10,
+          marginBottom: 14,
+        }}
+      >
+        <div
+          style={{
+            border: '1px solid #e5e7eb',
+            borderRadius: 12,
+            padding: 12,
+            background: 'white',
+            boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+          }}
+        >
+          <div style={{ fontSize: 12, color: '#6b7280' }}>Total threads</div>
+          <div style={{ fontSize: 24, fontWeight: 700, marginTop: 4 }}>{totalThreads}</div>
+        </div>
+
+        <div
+          style={{
+            border: '1px solid #e5e7eb',
+            borderRadius: 12,
+            padding: 12,
+            background: 'white',
+            boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+          }}
+        >
+          <div style={{ fontSize: 12, color: '#6b7280' }}>Leads</div>
+          <div style={{ fontSize: 24, fontWeight: 700, marginTop: 4 }}>{totalLeads}</div>
+        </div>
+
+        <div
+          style={{
+            border: '1px solid #e5e7eb',
+            borderRadius: 12,
+            padding: 12,
+            background: 'white',
+            boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+          }}
+        >
+          <div style={{ fontSize: 12, color: '#6b7280' }}>Needs review</div>
+          <div style={{ fontSize: 24, fontWeight: 700, marginTop: 4 }}>{totalNeedsReview}</div>
+        </div>
+
+        <div
+          style={{
+            border: '1px solid #e5e7eb',
+            borderRadius: 12,
+            padding: 12,
+            background: 'white',
+            boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+          }}
+        >
+          <div style={{ fontSize: 12, color: '#6b7280' }}>Draft ready</div>
+          <div style={{ fontSize: 24, fontWeight: 700, marginTop: 4 }}>{totalDraftReady}</div>
+        </div>
       </div>
 
       <div>
-        {filteredThreads.map((t) => (
+        {inboxes.length === 0 ? (
           <div
-            key={t.id}
-            onClick={() => router.push(`/thread/${t.id}`)}
             style={{
-              border: '1px solid #ddd',
-              padding: 12,
-              borderRadius: 10,
-              marginBottom: 10,
-              cursor: 'pointer',
+              border: '1px dashed #d1d5db',
+              borderRadius: 12,
+              padding: 20,
+              background: '#f9fafb',
+              color: '#374151',
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
-              <div style={{ fontWeight: 650, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {t.subject ?? '(no subject)'}
-              </div>
-              <div style={{ fontSize: 12, opacity: 0.65, whiteSpace: 'nowrap' }}>
-                {t.last_message_at ? new Date(t.last_message_at).toLocaleString() : ''}
-              </div>
+            <div style={{ fontWeight: 700, marginBottom: 6 }}>No inbox connected yet</div>
+            <div style={{ fontSize: 14, color: '#6b7280' }}>
+              Connect Gmail to start syncing conversations and generating AI drafts.
             </div>
-
-            <div style={{ fontSize: 12, opacity: 0.8, marginTop: 4 }}>
-              status: {t.thread_state?.status ?? 'unknown'} | lead: {String(t.thread_state?.is_lead ?? '')} | score:{' '}
-              {t.thread_state?.lead_score ?? ''}
-            </div>
-
-            <div style={{ marginTop: 8, whiteSpace: 'pre-wrap' }}>{t.snippet}</div>
           </div>
-        ))}
+        ) : threads.length === 0 ? (
+          <div
+            style={{
+              border: '1px dashed #d1d5db',
+              borderRadius: 12,
+              padding: 20,
+              background: '#f9fafb',
+              color: '#374151',
+            }}
+          >
+            <div style={{ fontWeight: 700, marginBottom: 6 }}>No threads yet</div>
+            <div style={{ fontSize: 14, color: '#6b7280' }}>
+              Run your first sync to pull recent inbox conversations.
+            </div>
+          </div>
+        ) : filteredThreads.length === 0 ? (
+          <div
+            style={{
+              border: '1px dashed #d1d5db',
+              borderRadius: 12,
+              padding: 20,
+              background: '#f9fafb',
+              color: '#374151',
+            }}
+          >
+            <div style={{ fontWeight: 700, marginBottom: 6 }}>No threads match this filter</div>
+            <div style={{ fontSize: 14, color: '#6b7280' }}>
+              Try a different filter or sync more messages.
+            </div>
+          </div>
+        ) : (
+          filteredThreads.map((t) => (
+            <div
+              key={t.id}
+              onClick={() => router.push(`/thread/${t.id}`)}
+              style={{
+                border: '1px solid #ddd',
+                padding: 12,
+                borderRadius: 10,
+                marginBottom: 10,
+                cursor: 'pointer',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
+                <div style={{ fontWeight: 650, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {t.subject ?? '(no subject)'}
+                </div>
+                <div style={{ fontSize: 12, opacity: 0.65, whiteSpace: 'nowrap' }}>
+                  {t.last_message_at ? new Date(t.last_message_at).toLocaleString() : ''}
+                </div>
+              </div>
+
+              <div style={{ fontSize: 12, opacity: 0.8, marginTop: 4 }}>
+                status: {t.thread_state?.status ?? 'unknown'} | lead: {String(t.thread_state?.is_lead ?? '')} | score:{' '}
+                {t.thread_state?.lead_score ?? ''}
+              </div>
+
+              <div style={{ marginTop: 8, whiteSpace: 'pre-wrap' }}>{t.snippet}</div>
+            </div>
+          ))
+        )}
+      </div>
+
+      <div style={{ marginTop: 24, fontSize: 13, color: '#6b7280', textAlign: 'center' }}>
+        <a href="/privacy" style={{ color: 'inherit', marginRight: 12 }}>
+          Privacy Policy
+        </a>
+        <a href="/terms" style={{ color: 'inherit' }}>
+          Terms of Service
+        </a>
       </div>
     </div>
   )

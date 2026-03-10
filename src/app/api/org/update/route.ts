@@ -22,8 +22,9 @@ export async function POST(req: Request) {
 
   const { data: membership, error: membershipError } = await sb
     .from('org_members')
-    .select('org_id, role')
+    .select('org_id')
     .eq('user_id', user.id)
+    .limit(1)
     .maybeSingle()
 
   if (membershipError) {
