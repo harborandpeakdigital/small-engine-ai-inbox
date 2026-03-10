@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import { supabaseBrowser } from '@/lib/supabase-browser'
+import { ReconnectGmailButton } from '@/components/ReconnectGmailButton'
 
 type MessageRow = {
   id: string
@@ -45,6 +46,8 @@ export default function ThreadDetailPage() {
   const [status, setStatus] = useState('')
   const [loading, setLoading] = useState(false)
   const [sending, setSending] = useState(false)
+  const [companyName, setCompanyName] = useState('')
+  const [inboxAccountId, setInboxAccountId] = useState<string | null>(null)
 
   useEffect(() => {
     if (!id) return
@@ -68,7 +71,30 @@ export default function ThreadDetailPage() {
         .maybeSingle()
 
       if (stErr) throw new Error(stErr.message)
-      setThreadState((st ?? null) as any)
+      const nextState = (st ?? null) as any
+      setThreadState(nextState)
+
+      if (nextState?.org_id) {
+        const { data: orgRow, error: orgErr } = await supabase
+          .from('orgs')
+          .select('id,name')
+          .eq('id', nextState.org_id)
+          .single()
+
+        if (orgErr) throw new Error(orgErr.message)
+        setCompanyName(orgRow?.name ?? '')
+      } else {
+        setCompanyName('')
+      }
+
+      const { data: threadRow, error: threadErr } = await supabase
+        .from('threads')
+        .select('id,inbox_account_id')
+        .eq('id', id)
+        .single()
+
+      if (threadErr) throw new Error(threadErr.message)
+      setInboxAccountId(threadRow?.inbox_account_id ?? null)
 
       const { data: msgs, error: msgsErr } = await supabase
         .from('messages')
@@ -172,7 +198,14 @@ export default function ThreadDetailPage() {
       const json = await res.json().catch(() => ({}))
       if (!res.ok) {
         const ref = json?.correlationId ?? correlationId
-        throw new Error(`${json?.error ?? `Failed: ${res.status}`} (Ref: ${ref})`)
+        const code = json?.code ?? null
+        const msg = json?.error ?? `Failed: ${res.status}`
+
+        if (code === 'GMAIL_RECONNECT_REQUIRED') {
+          throw new Error(`${msg} Use the "Reconnect Gmail" button and try again. (Ref: ${ref})`)
+        }
+
+        throw new Error(`${msg} (Ref: ${ref})`)
       }
 
       const ref = json?.correlationId ?? correlationId
@@ -228,7 +261,13 @@ export default function ThreadDetailPage() {
 
       if (!res.ok) {
         const ref = json?.correlationId ?? correlationId
+        const code = json?.code ?? null
         const msg = json?.message ?? json?.error ?? `Failed: ${res.status}`
+
+        if (code === 'GMAIL_RECONNECT_REQUIRED') {
+          throw new Error(`${msg} Use the "Reconnect Gmail" button and try again. (Ref: ${ref})`)
+        }
+
         throw new Error(`${msg} (Ref: ${ref})`)
       }
 
@@ -247,7 +286,6 @@ export default function ThreadDetailPage() {
 
   return (
     <div style={{ padding: 16, maxWidth: 900, margin: '0 auto' }}>
-      {/* Contract says /app redirects to /; go straight to / to avoid confusion */}
       <button onClick={() => router.push('/')}>← Back</button>
 
       <h2>Thread</h2>
@@ -384,7 +422,6 @@ export default function ThreadDetailPage() {
         ))}
       </div>
 
-      {/* Draft area */}
       <div style={{ marginTop: 16 }}>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
           <h3 style={{ margin: 0 }}>Draft Reply</h3>
@@ -393,12 +430,33 @@ export default function ThreadDetailPage() {
           </button>
         </div>
 
+        <div
+          style={{
+            marginTop: 8,
+            marginBottom: 10,
+            padding: '8px 10px',
+            borderRadius: 8,
+            background: '#f9fafb',
+            border: '1px solid #e5e7eb',
+            fontSize: 13,
+            color: '#374151',
+          }}
+        >
+          Replying as: <span style={{ fontWeight: 700 }}>{companyName || 'Your company'}</span>
+        </div>
+
+        {inboxAccountId ? (
+          <div style={{ marginBottom: 10 }}>
+            <ReconnectGmailButton inboxAccountId={inboxAccountId} />
+          </div>
+        ) : null}
+
         {draft ? (
           <>
             <textarea
               value={draftText}
               onChange={(e) => setDraftText(e.target.value)}
-              rows={5}
+              rows={7}
               style={{ width: '100%', padding: 8, marginBottom: 12, marginTop: 8 }}
               disabled={loading || sending}
             />

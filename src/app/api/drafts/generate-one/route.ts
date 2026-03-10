@@ -93,6 +93,17 @@ export async function POST(req: Request) {
     if (memErr) return json({ error: `org_members: ${memErr.message}` }, { status: 500 })
     if (!mem) return json({ error: 'Forbidden' }, { status: 403 })
 
+    const { data: orgRow, error: orgErr } = await sb
+      .from('orgs')
+      .select('id,name')
+      .eq('id', orgId)
+      .limit(1)
+      .maybeSingle()
+
+    if (orgErr) return json({ error: `orgs: ${orgErr.message}` }, { status: 500 })
+
+    const companyName = orgRow?.name?.trim() || 'our team'
+
     // thread must belong to org
     const { data: thread, error: tErr } = await sb
       .from('threads')
@@ -149,14 +160,14 @@ export async function POST(req: Request) {
           meta: { thread_id: threadId, draft_id: existing.id },
         })
         let usageStatus: any = null
-try {
-  const { data } = await sb.rpc('get_org_usage_limits_status', {
-    p_org_id: orgId,
-    p_day: new Date().toISOString().slice(0, 10),
-  })
-  usageStatus = data ?? null
-} catch {}
-return json({ ok: true, draftId: existing.id, reused: true, usageStatus })
+        try {
+          const { data } = await sb.rpc('get_org_usage_limits_status', {
+            p_org_id: orgId,
+            p_day: new Date().toISOString().slice(0, 10),
+          })
+          usageStatus = data ?? null
+        } catch {}
+        return json({ ok: true, draftId: existing.id, reused: true, usageStatus })
       }
     }
 
@@ -183,12 +194,19 @@ return json({ ok: true, draftId: existing.id, reused: true, usageStatus })
 
     if (liErr) return json({ error: `messages last inbound: ${liErr.message}` }, { status: 500 })
 
-    const system = `You are an HVAC office assistant. Write a helpful, friendly email reply to a new inbound lead.
+    const system = `You are an HVAC office assistant writing on behalf of ${companyName}.
+
+Write a helpful, friendly email reply to a new inbound lead.
+
 Goals:
 - Acknowledge their issue
-- Ask for essential details (address, best callback number, equipment type, urgency)
-- Offer scheduling / next steps
+- Ask for essential details when appropriate (address, best callback number, equipment type, urgency)
+- Offer scheduling or next steps
 - Keep it concise and professional
+- Use the company name "${companyName}" naturally when it fits
+- Do not overuse the company name
+- Do not invent pricing, service availability, business hours, or guarantees
+
 Return ONLY strict JSON with keys:
 subject (string),
 body_text (string).`
@@ -231,8 +249,7 @@ body_text (string).`
     } catch {
       out = {
         subject: 'Re: ' + (thread.subject ?? 'Your request'),
-        body_text:
-          'Thanks for reaching out — we can help. What’s the service address, best callback number, and what system/equipment are you having trouble with?',
+        body_text: `Thanks for reaching out to ${companyName} — we’d be happy to help. What’s the service address, best callback number, and what system or equipment are you having trouble with?`,
       }
     }
 
@@ -287,25 +304,23 @@ body_text (string).`
       user_id: userId,
       meta: { thread_id: threadId, draft_id: inserted.id, reused: false },
     })
-    
-// ✅ usage tracking
-try {
-  await sb.rpc('increment_org_usage', {
-    p_org_id: orgId,
-    p_day: new Date().toISOString().slice(0, 10),
-    p_drafts: 1,
-  })
-} catch {}
 
-// ✅ soft plan limits status (monthly)
-let usageStatus: any = null
-try {
-  const { data } = await sb.rpc('get_org_usage_limits_status', {
-    p_org_id: orgId,
-    p_day: new Date().toISOString().slice(0, 10),
-  })
-  usageStatus = data ?? null
-} catch {}
+    try {
+      await sb.rpc('increment_org_usage', {
+        p_org_id: orgId,
+        p_day: new Date().toISOString().slice(0, 10),
+        p_drafts: 1,
+      })
+    } catch {}
+
+    let usageStatus: any = null
+    try {
+      const { data } = await sb.rpc('get_org_usage_limits_status', {
+        p_org_id: orgId,
+        p_day: new Date().toISOString().slice(0, 10),
+      })
+      usageStatus = data ?? null
+    } catch {}
 
     return json({ ok: true, draftId: inserted.id, reused: false, usageStatus })
   } catch (e: any) {
