@@ -49,6 +49,10 @@ export default function AppPage() {
   const [sessionToken, setSessionToken] = useState<string | null>(null)
 
   const [orgId, setOrgId] = useState<string | null>(null)
+  const [orgName, setOrgName] = useState('')
+  const [orgNameInput, setOrgNameInput] = useState('')
+  const [savingOrgName, setSavingOrgName] = useState(false)
+  const [orgNameMessage, setOrgNameMessage] = useState('')
   const [inboxes, setInboxes] = useState<InboxAccount[]>([])
   const [selectedInbox, setSelectedInbox] = useState<string | null>(null)
   const [threads, setThreads] = useState<ThreadRow[]>([])
@@ -122,94 +126,112 @@ export default function AppPage() {
       json = text ? JSON.parse(text) : null
     } catch {}
 
-   if (!res.ok) {
-  const code = json?.code ?? null
-  const msg = json?.error ?? `HTTP ${res.status}: ${text?.slice(0, 300) || 'No body'}`
-  const ref = json?.correlationId ?? correlationId
+    if (!res.ok) {
+      const code = json?.code ?? null
+      const msg = json?.error ?? `HTTP ${res.status}: ${text?.slice(0, 300) || 'No body'}`
+      const ref = json?.correlationId ?? correlationId
 
-  if (code === 'GMAIL_RECONNECT_REQUIRED') {
-    throw new Error(`${msg} Use the "Reconnect Gmail" button and try again. (Ref: ${ref})`)
-  }
+      if (code === 'GMAIL_RECONNECT_REQUIRED') {
+        throw new Error(`${msg} Use the "Reconnect Gmail" button and try again. (Ref: ${ref})`)
+      }
 
-  throw new Error(`${msg} (Ref: ${ref})`)
-}
+      throw new Error(`${msg} (Ref: ${ref})`)
+    }
 
     if (!json) throw new Error(`Expected JSON but got: ${text.slice(0, 120)}`)
     return json
   }
 
+  async function loadOrgDetails(oid: string) {
+    const supabase = await getSupabase()
+
+    const { data, error } = await supabase
+      .from('orgs')
+      .select('id,name')
+      .eq('id', oid)
+      .single()
+
+    if (error) throw new Error(error.message)
+
+    const nextName = data?.name ?? ''
+    setOrgName(nextName)
+    setOrgNameInput(nextName)
+  }
+
   async function loadOrgId(): Promise<string> {
-  const supabase = await getSupabase()
+    const supabase = await getSupabase()
 
-  const { data: mem, error } = await supabase
-    .from('org_members')
-    .select('org_id')
-    .limit(1)
-    .maybeSingle()
+    const { data: mem, error } = await supabase
+      .from('org_members')
+      .select('org_id')
+      .limit(1)
+      .maybeSingle()
 
-  if (error) throw new Error(error.message)
+    if (error) throw new Error(error.message)
 
-  if (mem?.org_id) {
-    setOrgId(mem.org_id)
-    return mem.org_id
+    if (mem?.org_id) {
+      setOrgId(mem.org_id)
+      await loadOrgDetails(mem.org_id)
+      return mem.org_id
+    }
+
+    const {
+      data: { session },
+      error: sessErr,
+    } = await supabase.auth.getSession()
+
+    if (sessErr) throw new Error(sessErr.message)
+
+    const user = session?.user
+    const token = session?.access_token
+
+    if (!user || !token) throw new Error('Not logged in')
+
+    const orgName =
+      user.user_metadata?.company_name ||
+      user.user_metadata?.full_name ||
+      user.user_metadata?.name ||
+      (user.email ? user.email.split('@')[0] : null) ||
+      'My HVAC Company'
+
+    const res = await fetch('/api/onboard', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ orgName }),
+    })
+
+    const text = await res.text()
+    let json: any = null
+    try {
+      json = text ? JSON.parse(text) : null
+    } catch {}
+
+    if (!res.ok) {
+      throw new Error(
+        json?.error
+          ? typeof json.error === 'string'
+            ? json.error
+            : JSON.stringify(json.error)
+          : 'Failed to onboard user'
+      )
+    }
+
+    const { data: mem2, error: error2 } = await supabase
+      .from('org_members')
+      .select('org_id')
+      .limit(1)
+      .maybeSingle()
+
+    if (error2) throw new Error(error2.message)
+    if (!mem2?.org_id) throw new Error('Onboarding completed but no org membership was found.')
+
+    setOrgId(mem2.org_id)
+    await loadOrgDetails(mem2.org_id)
+    return mem2.org_id
   }
-
-  const {
-    data: { session },
-    error: sessErr,
-  } = await supabase.auth.getSession()
-
-  if (sessErr) throw new Error(sessErr.message)
-
-  const user = session?.user
-  const token = session?.access_token
-
-  if (!user || !token) throw new Error('Not logged in')
-
-  const orgName =
-    user.user_metadata?.company_name ||
-    user.user_metadata?.full_name ||
-    user.user_metadata?.name ||
-    (user.email ? user.email.split('@')[0] : null) ||
-    'My HVAC Company'
-
-  const res = await fetch('/api/onboard', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ orgName }),
-  })
-
-  const text = await res.text()
-  let json: any = null
-  try {
-    json = text ? JSON.parse(text) : null
-  } catch {}
-
-  if (!res.ok) {
-    throw new Error(
-      json?.error
-        ? typeof json.error === 'string'
-          ? json.error
-          : JSON.stringify(json.error)
-        : 'Failed to onboard user'
-    )
-  }
-
-  const { data: mem2, error: error2 } = await supabase
-    .from('org_members')
-    .select('org_id')
-    .limit(1)
-    .maybeSingle()
-
-  if (error2) throw new Error(error2.message)
-  if (!mem2?.org_id) throw new Error('Onboarding completed but no org membership was found.')
-
-  setOrgId(mem2.org_id)
-  return mem2.org_id
-}
 
   async function refreshUsageStatus(oid?: string) {
     const idToUse = oid ?? orgId
@@ -219,6 +241,31 @@ export default function AppPage() {
       setUsageStatus((res?.usageStatus ?? null) as any)
     } catch {
       // informational
+    }
+  }
+
+  async function saveOrgName() {
+    const nextName = orgNameInput.trim()
+
+    if (nextName.length < 2) {
+      setOrgNameMessage('Company name must be at least 2 characters.')
+      return
+    }
+
+    setSavingOrgName(true)
+    setOrgNameMessage('')
+
+    try {
+      const res = await callApi('/api/org/update', { name: nextName })
+      const savedName = res?.org?.name ?? nextName
+
+      setOrgName(savedName)
+      setOrgNameInput(savedName)
+      setOrgNameMessage('Company name saved.')
+    } catch (e: any) {
+      setOrgNameMessage(`Error: ${e.message}`)
+    } finally {
+      setSavingOrgName(false)
     }
   }
 
@@ -367,26 +414,26 @@ export default function AppPage() {
   }, [mounted, sessionToken])
 
   useEffect(() => {
-  if (!mounted || typeof window === 'undefined') return
+    if (!mounted || typeof window === 'undefined') return
 
-  const params = new URLSearchParams(window.location.search)
-  const upgrade = params.get('upgrade')
-  const gmail = params.get('gmail')
+    const params = new URLSearchParams(window.location.search)
+    const upgrade = params.get('upgrade')
+    const gmail = params.get('gmail')
 
-  if (upgrade === 'success') {
-    setStatus('Payment received. Updating plan status...')
-    refreshUsageStatus()
-  }
+    if (upgrade === 'success') {
+      setStatus('Payment received. Updating plan status...')
+      refreshUsageStatus()
+    }
 
-  if (gmail === 'connected') {
-    setStatus('Gmail connected successfully.')
-  }
+    if (gmail === 'connected') {
+      setStatus('Gmail connected successfully.')
+    }
 
-  if (gmail === 'reconnected') {
-    setStatus('Gmail reconnected successfully.')
-  }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-}, [mounted])
+    if (gmail === 'reconnected') {
+      setStatus('Gmail reconnected successfully.')
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mounted])
 
   const filteredThreads = threads.filter((t) => {
     const st = t.thread_state
@@ -493,24 +540,24 @@ export default function AppPage() {
             {usageStatus?.usage?.emails_sent ?? '—'}/{usageStatus?.limits?.emails_sent ?? '—'}
           </div>
 
-         <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-  <button
-    onClick={() => refreshUsageStatus()}
-    style={{
-      borderRadius: 12,
-      padding: '8px 12px',
-      border: '1px solid #e5e7eb',
-      background: 'white',
-      fontWeight: 650,
-      cursor: 'pointer',
-    }}
-    disabled={loading}
-  >
-    Refresh usage
-  </button>
+          <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <button
+              onClick={() => refreshUsageStatus()}
+              style={{
+                borderRadius: 12,
+                padding: '8px 12px',
+                border: '1px solid #e5e7eb',
+                background: 'white',
+                fontWeight: 650,
+                cursor: 'pointer',
+              }}
+              disabled={loading}
+            >
+              Refresh usage
+            </button>
 
-  {tier === 'growth' ? <ManageBillingButton orgId={orgId} /> : null}
-</div>
+            {tier === 'growth' ? <ManageBillingButton orgId={orgId} /> : null}
+          </div>
 
           {usageStatus?.warning?.message ? (
             <div
@@ -528,6 +575,72 @@ export default function AppPage() {
             >
               {usageStatus.warning.message}
             </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {orgId ? (
+        <div
+          style={{
+            marginTop: 8,
+            marginBottom: 12,
+            padding: 12,
+            border: '1px solid #e5e7eb',
+            borderRadius: 14,
+            background: 'white',
+            boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+          }}
+        >
+          <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 6 }}>Company name</div>
+
+          <div style={{ fontSize: 13, color: '#6b7280', marginBottom: 10 }}>
+            This name will be used in AI-generated replies to leads and customers.
+          </div>
+
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <input
+              value={orgNameInput}
+              onChange={(e) => {
+                setOrgNameInput(e.target.value)
+                if (orgNameMessage) setOrgNameMessage('')
+              }}
+              placeholder="Enter your company name"
+              style={{
+                minWidth: 260,
+                padding: '10px 12px',
+                borderRadius: 10,
+                border: '1px solid #d1d5db',
+                fontSize: 14,
+              }}
+              disabled={savingOrgName || loading}
+            />
+
+            <button
+              onClick={saveOrgName}
+              disabled={savingOrgName || loading}
+              style={{
+                borderRadius: 12,
+                padding: '10px 14px',
+                background: '#111827',
+                color: 'white',
+                fontWeight: 700,
+                border: 'none',
+                cursor: savingOrgName || loading ? 'not-allowed' : 'pointer',
+                opacity: savingOrgName || loading ? 0.7 : 1,
+              }}
+            >
+              {savingOrgName ? 'Saving...' : 'Save'}
+            </button>
+
+            {orgName && (
+              <div style={{ fontSize: 12, color: '#6b7280' }}>
+                Current: <span style={{ color: '#111827', fontWeight: 600 }}>{orgName}</span>
+              </div>
+            )}
+          </div>
+
+          {orgNameMessage ? (
+            <div style={{ marginTop: 10, fontSize: 13, color: '#374151' }}>{orgNameMessage}</div>
           ) : null}
         </div>
       ) : null}
@@ -564,26 +677,26 @@ export default function AppPage() {
       </div>
 
       <div style={{ marginBottom: 12, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-  <div>
-    <label style={{ marginRight: 8 }}>Inbox:</label>
-    <select
-      value={selectedInbox ?? ''}
-      onChange={(e) => setSelectedInbox(e.target.value)}
-      disabled={loading || inboxes.length === 0}
-    >
-      <option value="" disabled>
-        Select…
-      </option>
-      {inboxes.map((i) => (
-        <option key={i.id} value={i.id}>
-          {i.email_address}
-        </option>
-      ))}
-    </select>
-  </div>
+        <div>
+          <label style={{ marginRight: 8 }}>Inbox:</label>
+          <select
+            value={selectedInbox ?? ''}
+            onChange={(e) => setSelectedInbox(e.target.value)}
+            disabled={loading || inboxes.length === 0}
+          >
+            <option value="" disabled>
+              Select…
+            </option>
+            {inboxes.map((i) => (
+              <option key={i.id} value={i.id}>
+                {i.email_address}
+              </option>
+            ))}
+          </select>
+        </div>
 
-  {selectedInbox ? <ReconnectGmailButton inboxAccountId={selectedInbox} /> : null}
-</div>
+        {selectedInbox ? <ReconnectGmailButton inboxAccountId={selectedInbox} /> : null}
+      </div>
 
       <div>
         {filteredThreads.map((t) => (

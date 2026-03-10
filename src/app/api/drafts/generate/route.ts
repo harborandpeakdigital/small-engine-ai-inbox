@@ -44,6 +44,21 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Forbidden', correlationId }, { status: 403 })
   }
 
+  const { data: orgRow, error: orgErr } = await sb
+    .from('orgs')
+    .select('id,name')
+    .eq('id', orgId)
+    .single()
+
+  if (orgErr) {
+    return NextResponse.json(
+      { error: `Failed to load org: ${orgErr.message}`, correlationId },
+      { status: 500 }
+    )
+  }
+
+  const companyName = orgRow?.name?.trim() || 'our team'
+
   // ✅ billing tier from org_subscriptions
   const { data: subRow } = await sb
     .from('org_subscriptions')
@@ -174,12 +189,19 @@ export async function POST(req: Request) {
       .limit(1)
       .maybeSingle()
 
-    const system = `You are an HVAC office assistant. Write a helpful, friendly email reply to a new inbound lead.
+    const system = `You are an HVAC office assistant writing on behalf of ${companyName}.
+
+Write a helpful, friendly email reply to a new inbound lead.
+
 Goals:
 - Acknowledge their issue
-- Ask for essential details (address, best callback number, equipment type, urgency)
-- Offer scheduling / next steps
+- Ask for essential details when appropriate (address, best callback number, equipment type, urgency)
+- Offer scheduling or next steps
 - Keep it concise and professional
+- Use the company name "${companyName}" naturally when it fits
+- Do not overuse the company name
+- Do not invent pricing, service availability, business hours, or guarantees
+
 Return ONLY strict JSON with keys:
 subject (string),
 body_text (string).`
@@ -207,7 +229,7 @@ body_text (string).`
     } catch {
       out = {
         subject: 'Re: ' + (thread?.subject ?? 'Your request'),
-        body_text: 'Thanks for reaching out — we can help. What’s the best number and address for the service?',
+        body_text: `Thanks for reaching out to ${companyName} — we’d be happy to help. What’s the best phone number and service address for this request?`,
       }
     }
 
