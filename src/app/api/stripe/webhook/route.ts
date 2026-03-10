@@ -9,11 +9,10 @@ async function updateSubscriptionFromStripeSubscription(sub: Stripe.Subscription
   const supabase = supabaseAdmin()
   const customerId = sub.customer as string
 
-  const updatePayload: Record<string, any> = {
+    const updatePayload: Record<string, any> = {
     stripe_subscription_id: sub.id,
     status: sub.status,
     plan: 'growth',
-    tier: 'growth',
     updated_at: new Date().toISOString(),
   }
 
