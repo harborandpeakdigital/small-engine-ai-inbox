@@ -9,6 +9,7 @@ import { ReconnectGmailButton } from '@/components/ReconnectGmailButton'
 import { FeedbackButton } from '@/components/FeedbackButton'
 
 type InboxAccount = { id: string; email_address: string; org_id: string }
+
 type ThreadRow = {
   id: string
   subject: string | null
@@ -45,10 +46,12 @@ type UsageStatus = {
 
 type InboxSyncState = {
   inbox_account_id: string
-  status: string | null
-  started_at: string | null
-  finished_at: string | null
+  org_id: string | null
+  last_synced_at: string | null
+  last_status: string | null
   last_error: string | null
+  updated_at: string | null
+  last_correlation_id: string | null
 } | null
 
 export default function AppPage() {
@@ -71,7 +74,7 @@ export default function AppPage() {
   const [syncState, setSyncState] = useState<InboxSyncState>(null)
 
   const [loading, setLoading] = useState(false)
-  const [status, setStatus] = useState<string>('')
+  const [status, setStatus] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
 
   useEffect(() => {
@@ -333,7 +336,7 @@ export default function AppPage() {
 
     const { data, error } = await supabase
       .from('inbox_sync_state')
-      .select('inbox_account_id,status,started_at,finished_at,last_error')
+      .select('inbox_account_id,org_id,last_synced_at,last_status,last_error,updated_at,last_correlation_id')
       .eq('inbox_account_id', inboxAccountId)
       .limit(1)
       .maybeSingle()
@@ -723,7 +726,7 @@ export default function AppPage() {
         <button onClick={refreshThreads} disabled={!orgId || loading}>
           Refresh Threads
         </button>
-                <FeedbackButton variant="subtle" />
+        <FeedbackButton variant="subtle" />
 
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
           <span style={{ fontSize: 12, opacity: 0.8 }}>Filter:</span>
@@ -759,38 +762,24 @@ export default function AppPage() {
           {selectedInbox ? <ReconnectGmailButton inboxAccountId={selectedInbox} /> : null}
         </div>
 
-        {selectedInbox && syncState ? (
+                {selectedInbox && syncState?.last_error ? (
           <div
             style={{
               marginTop: 8,
-              padding: '8px 10px',
+              padding: '10px 12px',
               borderRadius: 10,
-              background: '#f9fafb',
-              border: '1px solid #e5e7eb',
+              background: '#fef2f2',
+              border: '1px solid #fecaca',
               fontSize: 13,
-              color: '#374151',
+              color: '#991b1b',
             }}
           >
-            <div>
-              Sync status: <strong>{syncState.status ?? 'unknown'}</strong>
+            <div style={{ fontWeight: 700, marginBottom: 4 }}>Last sync error</div>
+            <div>{syncState.last_error}</div>
+            <div style={{ marginTop: 6, fontSize: 12, opacity: 0.85 }}>
+              Last status: {syncState.last_status ?? 'unknown'} • Last updated:{' '}
+              {syncState.updated_at ? new Date(syncState.updated_at).toLocaleString() : '—'}
             </div>
-            <div>
-              Last started:{' '}
-              <strong>
-                {syncState.started_at ? new Date(syncState.started_at).toLocaleString() : '—'}
-              </strong>
-            </div>
-            <div>
-              Last finished:{' '}
-              <strong>
-                {syncState.finished_at ? new Date(syncState.finished_at).toLocaleString() : '—'}
-              </strong>
-            </div>
-            {syncState.last_error ? (
-              <div style={{ marginTop: 4, color: '#991b1b' }}>
-                Last error: {syncState.last_error}
-              </div>
-            ) : null}
           </div>
         ) : null}
       </div>
