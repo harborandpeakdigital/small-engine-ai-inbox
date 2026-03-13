@@ -8,7 +8,6 @@ import { supabaseAdmin } from '@/lib/supabase-admin'
 import { getGmailClient, normalizeGmailError, GmailReconnectRequiredError } from '@/lib/gmail'
 import { getUserFromAuthHeader } from '@/lib/auth-server'
 
-
 const BodySchema = z.object({
   inboxAccountId: z.string().uuid(),
   maxThreads: z.number().int().min(1).max(50).default(25),
@@ -21,6 +20,14 @@ function stripHtml(html: string) {
 function getCorrelationId(req: Request) {
   const incoming = req.headers.get('x-correlation-id')
   return incoming && incoming.length > 8 ? incoming : randomUUID()
+}
+
+function formatGmailAfterDate(value: string | Date) {
+  const d = value instanceof Date ? value : new Date(value)
+  const year = d.getUTCFullYear()
+  const month = String(d.getUTCMonth() + 1).padStart(2, '0')
+  const day = String(d.getUTCDate()).padStart(2, '0')
+  return `${year}/${month}/${day}`
 }
 
 async function logEventSafe(
@@ -56,7 +63,6 @@ export async function POST(req: Request) {
   const sb = supabaseAdmin()
   const correlationId = getCorrelationId(req)
 
-  // Always include correlationId in all responses from this route
   const json = (body: any, init?: ResponseInit) =>
     NextResponse.json({ ...body, correlationId }, init)
 
@@ -75,17 +81,17 @@ export async function POST(req: Request) {
     inboxAccountId = parsed.data.inboxAccountId
     const maxThreads = parsed.data.maxThreads
 
-    // Load inbox
     const { data: inbox, error: inboxErr } = await sb
       .from('inbox_accounts')
-      .select('id, org_id, email_address')
+      .select('id, org_id, email_address, sync_from_date')
       .eq('id', inboxAccountId)
       .single()
 
-    if (inboxErr || !inbox) return json({ error: inboxErr?.message ?? 'Inbox not found' }, { status: 404 })
+    if (inboxErr || !inbox) {
+      return json({ error: inboxErr?.message ?? 'Inbox not found' }, { status: 404 })
+    }
     orgId = inbox.org_id
 
-    // Membership check
     const { data: mem, error: memErr } = await sb
       .from('org_members')
       .select('org_id')
@@ -104,7 +110,6 @@ export async function POST(req: Request) {
       meta: { inbox_account_id: inbox.id, max_threads: maxThreads },
     })
 
-    // ✅ Lock per inbox to prevent concurrent syncs
     const { data: locked, error: lockErr } = await sb.rpc('try_lock_inbox_sync', {
       p_inbox_account_id: inbox.id,
     })
@@ -145,17 +150,15 @@ export async function POST(req: Request) {
         meta: { inbox_account_id: inbox.id },
       })
 
-      // mark running (trust UI reads this)
       await sb.from('inbox_sync_state').upsert({
         inbox_account_id: inbox.id,
         org_id: inbox.org_id,
         last_status: 'running',
         last_error: null,
         last_synced_at: null,
-        last_correlation_id: correlationId, // ✅ optional column; safe if you add it, harmless if you remove it
+        last_correlation_id: correlationId,
       } as any)
 
-      // Load tokens
       const { data: tokensRow, error: tokErr } = await sb
         .from('inbox_tokens')
         .select('access_token, refresh_token, expiry')
@@ -201,17 +204,58 @@ export async function POST(req: Request) {
         expiry_date: Number.isFinite(expiryMs) ? expiryMs : null,
       })
 
-      // List recent threads (MVP: last 30 days)
+      let syncFromDateIso = inbox.sync_from_date as string | null
+
+      if (!syncFromDateIso) {
+        syncFromDateIso = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()
+
+        const { error: syncFromErr } = await sb
+          .from('inbox_accounts')
+          .update({ sync_from_date: syncFromDateIso })
+          .eq('id', inbox.id)
+
+        if (syncFromErr) {
+          throw new Error(`Failed to initialize sync_from_date: ${syncFromErr.message}`)
+        }
+
+        await logEventSafe(sb, {
+          source: 'sync',
+          event: 'sync_from_date_initialized',
+          correlation_id: correlationId,
+          org_id: orgId,
+          user_id: userId,
+          meta: {
+            inbox_account_id: inbox.id,
+            sync_from_date: syncFromDateIso,
+          },
+        })
+      }
+
+      const gmailAfterDate = formatGmailAfterDate(syncFromDateIso)
+      const gmailQuery = `after:${gmailAfterDate}`
+
+      await logEventSafe(sb, {
+        source: 'sync',
+        event: 'sync_query_built',
+        correlation_id: correlationId,
+        org_id: orgId,
+        user_id: userId,
+        meta: {
+          inbox_account_id: inbox.id,
+          gmail_query: gmailQuery,
+          sync_from_date: syncFromDateIso,
+        },
+      })
+
       const threadsList = await gmail.users.threads.list({
         userId: 'me',
-        q: 'newer_than:30d',
+        q: gmailQuery,
         maxResults: maxThreads,
       })
 
       const providerThreads = threadsList.data.threads ?? []
       const upsertedThreadIds: string[] = []
 
-      let createdThreads = 0
       let upsertedMessages = 0
 
       for (const t of providerThreads) {
@@ -258,21 +302,21 @@ export async function POST(req: Request) {
         if (threadErr || !threadRow) continue
         upsertedThreadIds.push(threadRow.id)
 
-        // Thread created vs updated (best-effort heuristic)
-        // If you want accuracy, return a flag from a DB RPC. For MVP, this is fine.
-        createdThreads += 1
+        const { data: existingThreadState } = await sb
+  .from('thread_state')
+  .select('thread_id')
+  .eq('thread_id', threadRow.id)
+  .maybeSingle()
 
-        // Ensure thread_state exists
-        await sb.from('thread_state').upsert(
-          {
-            thread_id: threadRow.id,
-            org_id: inbox.org_id,
-            status: 'new',
-            last_inbound_at: null,
-            last_outbound_at: null,
-          },
-          { onConflict: 'thread_id' }
-        )
+if (!existingThreadState) {
+  await sb.from('thread_state').insert({
+    thread_id: threadRow.id,
+    org_id: inbox.org_id,
+    status: 'new',
+    last_inbound_at: null,
+    last_outbound_at: null,
+  })
+}
 
         for (const m of messages) {
           if (!m.id) continue
@@ -323,14 +367,13 @@ export async function POST(req: Request) {
         last_correlation_id: correlationId,
       } as any)
 
-      // ✅ usage tracking
-try {
-  await sb.rpc('increment_org_usage', {
-    p_org_id: orgId,
-    p_day: new Date().toISOString().slice(0, 10),
-    p_synced: upsertedThreadIds.length,
-  })
-} catch {}
+      try {
+        await sb.rpc('increment_org_usage', {
+          p_org_id: orgId,
+          p_day: new Date().toISOString().slice(0, 10),
+          p_synced: upsertedThreadIds.length,
+        })
+      } catch {}
 
       await logEventSafe(sb, {
         source: 'sync',
@@ -344,6 +387,8 @@ try {
           provider_threads_seen: providerThreads.length,
           upserted_threads: upsertedThreadIds.length,
           upserted_messages: upsertedMessages,
+          gmail_query: gmailQuery,
+          sync_from_date: syncFromDateIso,
         },
       })
 
@@ -352,8 +397,9 @@ try {
         syncedThreads: upsertedThreadIds.length,
         providerThreads: providerThreads.length,
         upsertedMessages,
+        syncFromDate: syncFromDateIso,
       })
-        } catch (e: any) {
+    } catch (e: any) {
       const normalized = normalizeGmailError(e)
       const isReconnect = normalized instanceof GmailReconnectRequiredError
       const msg = normalized?.message ?? 'Unknown sync error'

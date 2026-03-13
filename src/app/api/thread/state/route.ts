@@ -22,6 +22,12 @@ const BodySchema = z.object({
   job_notes: z.string().nullable().optional(),
 
   needs_human_review: z.boolean().optional(),
+
+  is_job_opportunity: z.boolean().nullable().optional(),
+  customer_intent: z.string().nullable().optional(),
+  job_summary: z.string().nullable().optional(),
+  estimated_job_value: z.number().int().min(0).nullable().optional(),
+  value_confidence: z.number().int().min(0).max(100).nullable().optional(),
 })
 
 export async function POST(req: Request) {
@@ -41,10 +47,17 @@ export async function POST(req: Request) {
     .eq('org_id', orgId)
     .eq('user_id', user.id)
     .maybeSingle()
+
   if (!mem) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   // ensure thread belongs to org (prevents cross-org patching)
-  const { data: thread } = await sb.from('threads').select('id,org_id').eq('id', threadId).single()
+  const { data: thread, error: threadError } = await sb
+    .from('threads')
+    .select('id,org_id')
+    .eq('id', threadId)
+    .single()
+
+  if (threadError) return NextResponse.json({ error: threadError.message }, { status: 500 })
   if (!thread) return NextResponse.json({ error: 'Thread not found' }, { status: 404 })
   if (thread.org_id !== orgId) return NextResponse.json({ error: 'Thread not in org' }, { status: 403 })
 

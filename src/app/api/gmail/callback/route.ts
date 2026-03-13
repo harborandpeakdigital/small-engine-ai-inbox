@@ -11,6 +11,10 @@ type OAuthState = {
   inboxAccountId?: string | null
 }
 
+function getDefaultSyncFromDate() {
+  return new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()
+}
+
 export async function GET(req: Request) {
   try {
     const { searchParams } = new URL(req.url)
@@ -70,13 +74,14 @@ export async function GET(req: Request) {
           id: string
           org_id: string
           email_address: string
+          sync_from_date?: string | null
         }
       | null = null
 
     if (parsedState.reconnect && parsedState.inboxAccountId) {
       const { data: existingInbox, error: existingInboxErr } = await sb
         .from('inbox_accounts')
-        .select('id, org_id, email_address')
+        .select('id, org_id, email_address, sync_from_date')
         .eq('id', parsedState.inboxAccountId)
         .eq('org_id', membership.org_id)
         .maybeSingle()
@@ -108,36 +113,132 @@ export async function GET(req: Request) {
         )
       }
 
-      inbox = existingInbox
+      if (!existingInbox.sync_from_date) {
+        const syncFromDate = getDefaultSyncFromDate()
+
+        const { error: syncFromErr } = await sb
+          .from('inbox_accounts')
+          .update({ sync_from_date: syncFromDate })
+          .eq('id', existingInbox.id)
+
+        if (syncFromErr) {
+          console.error('gmail reconnect sync_from_date init failed', {
+            syncFromErr,
+            inboxId: existingInbox.id,
+          })
+          return NextResponse.json(
+            { error: syncFromErr.message },
+            { status: 500 }
+          )
+        }
+
+        inbox = {
+          ...existingInbox,
+          sync_from_date: syncFromDate,
+        }
+      } else {
+        inbox = existingInbox
+      }
     } else {
-      const { data: upsertedInbox, error: inboxErr } = await sb
+      const { data: existingInbox, error: existingInboxErr } = await sb
         .from('inbox_accounts')
-        .upsert(
-          {
+        .select('id, org_id, email_address, sync_from_date')
+        .eq('org_id', membership.org_id)
+        .eq('email_address', email)
+        .maybeSingle()
+
+      if (existingInboxErr) {
+        console.error('gmail callback existing inbox lookup failed', {
+          existingInboxErr,
+          membership,
+          email,
+        })
+        return NextResponse.json(
+          { error: existingInboxErr.message },
+          { status: 500 }
+        )
+      }
+
+      if (existingInbox) {
+        if (!existingInbox.sync_from_date) {
+          const syncFromDate = getDefaultSyncFromDate()
+
+          const { error: syncFromErr } = await sb
+            .from('inbox_accounts')
+            .update({
+              provider: 'gmail',
+              display_name: me.data.name ?? null,
+              sync_from_date: syncFromDate,
+            })
+            .eq('id', existingInbox.id)
+
+          if (syncFromErr) {
+            console.error('gmail callback existing inbox sync_from_date init failed', {
+              syncFromErr,
+              inboxId: existingInbox.id,
+            })
+            return NextResponse.json(
+              { error: syncFromErr.message },
+              { status: 500 }
+            )
+          }
+
+          inbox = {
+            ...existingInbox,
+            sync_from_date: syncFromDate,
+          }
+        } else {
+          const { error: touchInboxErr } = await sb
+            .from('inbox_accounts')
+            .update({
+              provider: 'gmail',
+              display_name: me.data.name ?? null,
+            })
+            .eq('id', existingInbox.id)
+
+          if (touchInboxErr) {
+            console.error('gmail callback existing inbox touch failed', {
+              touchInboxErr,
+              inboxId: existingInbox.id,
+            })
+            return NextResponse.json(
+              { error: touchInboxErr.message },
+              { status: 500 }
+            )
+          }
+
+          inbox = existingInbox
+        }
+      } else {
+        const syncFromDate = getDefaultSyncFromDate()
+
+        const { data: createdInbox, error: inboxErr } = await sb
+          .from('inbox_accounts')
+          .insert({
             org_id: membership.org_id,
             email_address: email,
             provider: 'gmail',
             display_name: me.data.name ?? null,
             last_sync_at: null,
-          },
-          { onConflict: 'org_id,email_address' }
-        )
-        .select('id, org_id, email_address')
-        .maybeSingle()
+            sync_from_date: syncFromDate,
+          })
+          .select('id, org_id, email_address, sync_from_date')
+          .single()
 
-      if (inboxErr || !upsertedInbox) {
-        console.error('gmail callback inbox upsert failed', {
-          inboxErr,
-          membership,
-          email,
-        })
-        return NextResponse.json(
-          { error: inboxErr?.message ?? 'Failed to upsert inbox' },
-          { status: 500 }
-        )
+        if (inboxErr || !createdInbox) {
+          console.error('gmail callback inbox insert failed', {
+            inboxErr,
+            membership,
+            email,
+          })
+          return NextResponse.json(
+            { error: inboxErr?.message ?? 'Failed to create inbox' },
+            { status: 500 }
+          )
+        }
+
+        inbox = createdInbox
       }
-
-      inbox = upsertedInbox
     }
 
     const { data: existingTokenRow, error: existingTokenErr } = await sb

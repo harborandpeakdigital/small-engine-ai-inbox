@@ -19,6 +19,21 @@ type ThreadRow = {
     status: string
     is_lead: boolean | null
     lead_score: number | null
+    lead_type: 'repair' | 'estimate' | 'maintenance' | 'other' | null
+    urgency: 'emergency' | 'same_day' | 'normal' | null
+    is_job_opportunity: boolean | null
+    customer_intent:
+      | 'book_service'
+      | 'request_quote'
+      | 'replacement_shopping'
+      | 'maintenance'
+      | 'support'
+      | 'unknown'
+      | null
+    job_summary: string | null
+    estimated_job_value: number | null
+    value_confidence: number | null
+    needs_human_review: boolean | null
   } | null
 }
 
@@ -53,6 +68,42 @@ type InboxSyncState = {
   updated_at: string | null
   last_correlation_id: string | null
 } | null
+
+function getLeadTypeLabel(
+  leadType: ThreadRow['thread_state'] extends infer T
+    ? T extends { lead_type: infer L }
+      ? L
+      : never
+    : never
+) {
+  switch (leadType) {
+    case 'repair':
+      return 'Repair'
+    case 'estimate':
+      return 'Estimate / Install'
+    case 'maintenance':
+      return 'Maintenance'
+    default:
+      return 'Other'
+  }
+}
+
+function estimateJobValue(leadType: string | null | undefined, urgency: string | null | undefined) {
+  if (leadType === 'estimate') return 6500
+  if (leadType === 'repair' && urgency === 'emergency') return 850
+  if (leadType === 'repair' && urgency === 'same_day') return 550
+  if (leadType === 'repair') return 350
+  if (leadType === 'maintenance') return 220
+  return 300
+}
+
+function formatCurrency(value: number) {
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    maximumFractionDigits: 0,
+  }).format(value)
+}
 
 export default function AppPage() {
   const router = useRouter()
@@ -358,7 +409,9 @@ export default function AppPage() {
       const supabase = await getSupabase()
       const { data: t, error } = await supabase
         .from('threads')
-        .select('id,subject,snippet,last_message_at, thread_state:thread_state(status,is_lead,lead_score)')
+        .select(
+          'id,subject,snippet,last_message_at, thread_state:thread_state(status,is_lead,lead_score,lead_type,urgency,is_job_opportunity,customer_intent,job_summary,estimated_job_value,value_confidence,needs_human_review)'
+        )
         .eq('org_id', orgId)
         .order('last_message_at', { ascending: false })
         .limit(100)
@@ -477,6 +530,10 @@ export default function AppPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedInbox])
 
+  const isClosedThread = (t: ThreadRow) => t.thread_state?.status === 'closed'
+  const isSentThread = (t: ThreadRow) => t.thread_state?.status === 'sent'
+  const isResolvedThread = (t: ThreadRow) => isClosedThread(t) || isSentThread(t)
+
   const filteredThreads = threads.filter((t) => {
     const st = t.thread_state
     if (filter === 'all') return true
@@ -486,10 +543,50 @@ export default function AppPage() {
     return true
   })
 
+  const potentialJobs = threads
+    .filter(
+      (t) =>
+        !isResolvedThread(t) &&
+        (t.thread_state?.is_job_opportunity === true || t.thread_state?.is_lead === true)
+    )
+    .map((t) => {
+      const leadType = t.thread_state?.lead_type ?? 'other'
+      const urgency = t.thread_state?.urgency ?? 'normal'
+      const aiEstimatedValue = t.thread_state?.estimated_job_value ?? 0
+      const fallbackEstimatedValue = estimateJobValue(leadType, urgency)
+      const estimatedValue = aiEstimatedValue > 0 ? aiEstimatedValue : fallbackEstimatedValue
+
+      return {
+        ...t,
+        estimatedValue,
+        leadTypeLabel: getLeadTypeLabel(leadType),
+      }
+    })
+    .sort((a, b) => {
+      const aValue = a.estimatedValue ?? 0
+      const bValue = b.estimatedValue ?? 0
+      if (bValue !== aValue) return bValue - aValue
+
+      const aScore = a.thread_state?.lead_score ?? 0
+      const bScore = b.thread_state?.lead_score ?? 0
+      return bScore - aScore
+    })
+
+  const potentialJobsTop = potentialJobs.slice(0, 5)
+
   const totalThreads = threads.length
   const totalLeads = threads.filter((t) => t.thread_state?.is_lead === true).length
   const totalNeedsReview = threads.filter((t) => t.thread_state?.status === 'needs_review').length
   const totalDraftReady = threads.filter((t) => t.thread_state?.status === 'draft_ready').length
+
+  const potentialJobCount = potentialJobs.length
+  const potentialJobsNeedingResponse = potentialJobs.filter((t) => t.thread_state?.status === 'needs_review').length
+  const highValuePotentialJobs = potentialJobs.filter((t) => t.estimatedValue >= 1000).length
+  const estimatedPotentialRevenue = potentialJobs.reduce((sum, t) => sum + t.estimatedValue, 0)
+
+  const missedRevenueJobs = potentialJobs.filter((t) => t.thread_state?.status === 'needs_review')
+  const missedRevenue = missedRevenueJobs.reduce((sum, t) => sum + t.estimatedValue, 0)
+  const missedRevenueHighValueCount = missedRevenueJobs.filter((t) => t.estimatedValue >= 1500).length
 
   const tier = (usageStatus?.tier ?? 'starter').toLowerCase()
   const showUpgrade = tier !== 'growth'
@@ -510,7 +607,7 @@ export default function AppPage() {
   return (
     <div style={{ padding: 16, maxWidth: 980, margin: '0 auto', fontFamily: 'system-ui' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-        <h1 style={{ margin: 0 }}>AI Inbox MVP</h1>
+        <h1 style={{ margin: 0 }}>HVAC Revenue Inbox</h1>
         <button onClick={signOut}>Sign out</button>
       </div>
 
@@ -762,7 +859,7 @@ export default function AppPage() {
           {selectedInbox ? <ReconnectGmailButton inboxAccountId={selectedInbox} /> : null}
         </div>
 
-                {selectedInbox && syncState?.last_error ? (
+        {selectedInbox && syncState?.last_error ? (
           <div
             style={{
               marginTop: 8,
@@ -783,6 +880,312 @@ export default function AppPage() {
           </div>
         ) : null}
       </div>
+
+      {potentialJobsNeedingResponse > 0 ? (
+        <div
+          style={{
+            marginBottom: 14,
+            borderRadius: 16,
+            padding: 14,
+            background: 'linear-gradient(135deg, #fef2f2 0%, #fff7ed 100%)',
+            border: '1px solid #fecaca',
+            boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'flex-start',
+              gap: 12,
+              flexWrap: 'wrap',
+              marginBottom: 12,
+            }}
+          >
+            <div>
+              <div
+                style={{
+                  fontSize: 12,
+                  fontWeight: 800,
+                  color: '#b91c1c',
+                  letterSpacing: 0.4,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                }}
+              >
+                <span style={{ fontSize: 16 }}>🚨</span>
+                MISSED REVENUE RISK
+              </div>
+
+              <div style={{ fontSize: 24, fontWeight: 800, color: '#991b1b', marginTop: 4 }}>
+                {formatCurrency(missedRevenue)}
+              </div>
+
+              <div style={{ fontSize: 13, color: '#374151', marginTop: 4 }}>
+                {potentialJobsNeedingResponse} potential jobs waiting on a reply
+              </div>
+            </div>
+
+            <button
+              onClick={() => setFilter('needs_review')}
+              style={{
+                borderRadius: 12,
+                padding: '12px 16px',
+                background: '#b91c1c',
+                color: 'white',
+                fontWeight: 800,
+                border: 'none',
+                cursor: 'pointer',
+                fontSize: 14,
+              }}
+            >
+              Respond Now
+            </button>
+          </div>
+
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+              gap: 10,
+            }}
+          >
+            <div
+              style={{
+                background: 'white',
+                border: '1px solid #fecaca',
+                borderRadius: 12,
+                padding: 12,
+              }}
+            >
+              <div style={{ fontSize: 12, color: '#6b7280' }}>Missed revenue risk</div>
+              <div style={{ fontSize: 24, fontWeight: 800, marginTop: 4, color: '#991b1b' }}>
+                {formatCurrency(missedRevenue)}
+              </div>
+            </div>
+
+            <div
+              style={{
+                background: 'white',
+                border: '1px solid #fecaca',
+                borderRadius: 12,
+                padding: 12,
+              }}
+            >
+              <div style={{ fontSize: 12, color: '#6b7280' }}>Need response</div>
+              <div style={{ fontSize: 24, fontWeight: 800, marginTop: 4 }}>{potentialJobsNeedingResponse}</div>
+            </div>
+
+            <div
+              style={{
+                background: 'white',
+                border: '1px solid #fecaca',
+                borderRadius: 12,
+                padding: 12,
+              }}
+            >
+              <div style={{ fontSize: 12, color: '#6b7280' }}>High value at risk</div>
+              <div style={{ fontSize: 24, fontWeight: 800, marginTop: 4 }}>{missedRevenueHighValueCount}</div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {potentialJobCount > 0 ? (
+        <div
+          style={{
+            marginBottom: 14,
+            borderRadius: 16,
+            padding: 14,
+            background: 'linear-gradient(135deg, #ecfdf5 0%, #f0fdf4 100%)',
+            border: '1px solid #a7f3d0',
+            boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'flex-start',
+              gap: 12,
+              flexWrap: 'wrap',
+              marginBottom: 12,
+            }}
+          >
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 800, color: '#047857', letterSpacing: 0.4 }}>
+                POTENTIAL JOBS
+              </div>
+              <div style={{ fontSize: 22, fontWeight: 800, color: '#111827', marginTop: 4 }}>
+                {formatCurrency(estimatedPotentialRevenue)} sitting in the inbox
+              </div>
+              <div style={{ fontSize: 13, color: '#374151', marginTop: 4 }}>
+                {potentialJobCount} potential jobs found • {potentialJobsNeedingResponse} need response
+              </div>
+            </div>
+
+            <button
+              onClick={() => setFilter('leads')}
+              style={{
+                borderRadius: 12,
+                padding: '10px 14px',
+                background: '#065f46',
+                color: 'white',
+                fontWeight: 700,
+                border: 'none',
+                cursor: 'pointer',
+              }}
+            >
+              View leads
+            </button>
+          </div>
+
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+              gap: 10,
+              marginBottom: 12,
+            }}
+          >
+            <div
+              style={{
+                background: 'white',
+                border: '1px solid #d1fae5',
+                borderRadius: 12,
+                padding: 12,
+              }}
+            >
+              <div style={{ fontSize: 12, color: '#6b7280' }}>Potential jobs</div>
+              <div style={{ fontSize: 24, fontWeight: 800, marginTop: 4 }}>{potentialJobCount}</div>
+            </div>
+
+            <div
+              style={{
+                background: 'white',
+                border: '1px solid #d1fae5',
+                borderRadius: 12,
+                padding: 12,
+              }}
+            >
+              <div style={{ fontSize: 12, color: '#6b7280' }}>Estimated revenue</div>
+              <div style={{ fontSize: 24, fontWeight: 800, marginTop: 4 }}>
+                {formatCurrency(estimatedPotentialRevenue)}
+              </div>
+            </div>
+
+            <div
+              style={{
+                background: 'white',
+                border: '1px solid #d1fae5',
+                borderRadius: 12,
+                padding: 12,
+              }}
+            >
+              <div style={{ fontSize: 12, color: '#6b7280' }}>High value jobs</div>
+              <div style={{ fontSize: 24, fontWeight: 800, marginTop: 4 }}>{highValuePotentialJobs}</div>
+            </div>
+
+            <div
+              style={{
+                background: 'white',
+                border: '1px solid #d1fae5',
+                borderRadius: 12,
+                padding: 12,
+              }}
+            >
+              <div style={{ fontSize: 12, color: '#6b7280' }}>Need response</div>
+              <div style={{ fontSize: 24, fontWeight: 800, marginTop: 4 }}>{potentialJobsNeedingResponse}</div>
+            </div>
+          </div>
+
+          <div
+            style={{
+              border: '1px solid #d1fae5',
+              borderRadius: 12,
+              overflow: 'hidden',
+              background: 'white',
+            }}
+          >
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns:
+                  'minmax(0, 1.8fr) minmax(120px, 0.8fr) minmax(110px, 0.7fr) minmax(120px, 0.8fr)',
+                gap: 12,
+                padding: '10px 12px',
+                fontSize: 12,
+                fontWeight: 800,
+                color: '#374151',
+                background: '#f0fdf4',
+                borderBottom: '1px solid #d1fae5',
+              }}
+            >
+              <div>Lead</div>
+              <div>Job type</div>
+              <div>Confidence</div>
+              <div>Est. value</div>
+            </div>
+
+            {potentialJobsTop.map((t) => (
+              <button
+                key={t.id}
+                onClick={() => router.push(`/thread/${t.id}`)}
+                style={{
+                  width: '100%',
+                  textAlign: 'left',
+                  display: 'grid',
+                  gridTemplateColumns:
+                    'minmax(0, 1.8fr) minmax(120px, 0.8fr) minmax(110px, 0.7fr) minmax(120px, 0.8fr)',
+                  gap: 12,
+                  padding: '12px',
+                  border: 'none',
+                  borderTop: '1px solid #ecfdf5',
+                  background: 'white',
+                  cursor: 'pointer',
+                }}
+              >
+                <div style={{ minWidth: 0 }}>
+                  <div
+                    style={{
+                      fontWeight: 700,
+                      color: '#111827',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {t.subject ?? '(no subject)'}
+                  </div>
+                  <div
+                    style={{
+                      marginTop: 4,
+                      fontSize: 12,
+                      color: '#6b7280',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {t.thread_state?.job_summary || t.snippet || ''}
+                  </div>
+                </div>
+
+                <div style={{ fontSize: 13, color: '#111827', fontWeight: 600 }}>{t.leadTypeLabel}</div>
+
+                <div style={{ fontSize: 13, color: '#111827', fontWeight: 600 }}>
+                  {t.thread_state?.lead_score ?? 0}%
+                </div>
+
+                <div style={{ fontSize: 13, color: '#065f46', fontWeight: 800 }}>
+                  {formatCurrency(t.estimatedValue)}
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
 
       <div
         style={{
@@ -892,35 +1295,201 @@ export default function AppPage() {
             </div>
           </div>
         ) : (
-          filteredThreads.map((t) => (
-            <div
-              key={t.id}
-              onClick={() => router.push(`/thread/${t.id}`)}
-              style={{
-                border: '1px solid #ddd',
-                padding: 12,
-                borderRadius: 10,
-                marginBottom: 10,
-                cursor: 'pointer',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
-                <div style={{ fontWeight: 650, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {t.subject ?? '(no subject)'}
+          filteredThreads.map((t) => {
+            const estimatedValue =
+              t.thread_state?.estimated_job_value && t.thread_state.estimated_job_value > 0
+                ? t.thread_state.estimated_job_value
+                : t.thread_state?.is_lead
+                  ? estimateJobValue(t.thread_state?.lead_type, t.thread_state?.urgency)
+                  : null
+
+            const isPotentialJob = t.thread_state?.is_job_opportunity === true || t.thread_state?.is_lead === true
+            const needsResponse = t.thread_state?.status === 'needs_review'
+            const isClosed = t.thread_state?.status === 'closed'
+            const isSent = t.thread_state?.status === 'sent'
+
+            return (
+              <div
+                key={t.id}
+                onClick={() => router.push(`/thread/${t.id}`)}
+                style={{
+                  border: isPotentialJob && !isClosed && !isSent ? '1px solid #86efac' : '1px solid #ddd',
+                  padding: 12,
+                  borderRadius: 12,
+                  marginBottom: 10,
+                  cursor: 'pointer',
+                  background: isPotentialJob && !isClosed && !isSent ? '#f0fdf4' : 'white',
+                  boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+                  opacity: isClosed ? 0.82 : 1,
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    alignItems: 'flex-start',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div
+                      style={{
+                        fontWeight: 700,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                        color: '#111827',
+                      }}
+                    >
+                      {t.subject ?? '(no subject)'}
+                    </div>
+
+                    <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      {isPotentialJob ? (
+                        <span
+                          style={{
+                            padding: '4px 8px',
+                            borderRadius: 999,
+                            background: '#dcfce7',
+                            color: '#166534',
+                            fontSize: 12,
+                            fontWeight: 700,
+                          }}
+                        >
+                          Potential Job
+                        </span>
+                      ) : null}
+
+                      {t.thread_state?.lead_type ? (
+                        <span
+                          style={{
+                            padding: '4px 8px',
+                            borderRadius: 999,
+                            background: '#f3f4f6',
+                            color: '#374151',
+                            fontSize: 12,
+                            fontWeight: 700,
+                          }}
+                        >
+                          {getLeadTypeLabel(t.thread_state.lead_type)}
+                        </span>
+                      ) : null}
+
+                      {needsResponse ? (
+                        <span
+                          style={{
+                            padding: '4px 8px',
+                            borderRadius: 999,
+                            background: '#fee2e2',
+                            color: '#991b1b',
+                            fontSize: 12,
+                            fontWeight: 700,
+                          }}
+                        >
+                          Needs response
+                        </span>
+                      ) : null}
+
+                      {isSent ? (
+                        <span
+                          style={{
+                            padding: '4px 8px',
+                            borderRadius: 999,
+                            background: '#dbeafe',
+                            color: '#1d4ed8',
+                            fontSize: 12,
+                            fontWeight: 700,
+                          }}
+                        >
+                          Replied
+                        </span>
+                      ) : null}
+
+                      {isClosed ? (
+                        <span
+                          style={{
+                            padding: '4px 8px',
+                            borderRadius: 999,
+                            background: '#e5e7eb',
+                            color: '#374151',
+                            fontSize: 12,
+                            fontWeight: 700,
+                          }}
+                        >
+                          Closed
+                        </span>
+                      ) : null}
+
+                      {typeof t.thread_state?.lead_score === 'number' ? (
+                        <span
+                          style={{
+                            padding: '4px 8px',
+                            borderRadius: 999,
+                            background: '#fef3c7',
+                            color: '#92400e',
+                            fontSize: 12,
+                            fontWeight: 700,
+                          }}
+                        >
+                          Score {t.thread_state.lead_score}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                    <div style={{ fontSize: 12, opacity: 0.65, whiteSpace: 'nowrap' }}>
+                      {t.last_message_at ? new Date(t.last_message_at).toLocaleString() : ''}
+                    </div>
+
+                    {estimatedValue ? (
+                      <div
+                        style={{
+                          marginTop: 8,
+                          fontSize: 18,
+                          fontWeight: 800,
+                          color: isClosed ? '#6b7280' : isSent ? '#1d4ed8' : '#065f46',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {formatCurrency(estimatedValue)}
+                      </div>
+                    ) : null}
+                  </div>
                 </div>
-                <div style={{ fontSize: 12, opacity: 0.65, whiteSpace: 'nowrap' }}>
-                  {t.last_message_at ? new Date(t.last_message_at).toLocaleString() : ''}
+
+                <div
+                  style={{
+                    marginTop: 10,
+                    fontSize: 14,
+                    color: '#374151',
+                    whiteSpace: 'pre-wrap',
+                  }}
+                >
+                  {t.thread_state?.job_summary || t.snippet || ''}
+                </div>
+
+                <div
+                  style={{
+                    marginTop: 10,
+                    fontSize: 12,
+                    color: '#6b7280',
+                    display: 'flex',
+                    gap: 12,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span>Status: {t.thread_state?.status ?? 'unknown'}</span>
+                  <span>Lead: {String(t.thread_state?.is_lead ?? false)}</span>
+                  {t.thread_state?.customer_intent ? <span>Intent: {t.thread_state.customer_intent}</span> : null}
+                  {typeof t.thread_state?.value_confidence === 'number' ? (
+                    <span>Value confidence: {t.thread_state.value_confidence}%</span>
+                  ) : null}
                 </div>
               </div>
-
-              <div style={{ fontSize: 12, opacity: 0.8, marginTop: 4 }}>
-                status: {t.thread_state?.status ?? 'unknown'} | lead: {String(t.thread_state?.is_lead ?? '')} | score:{' '}
-                {t.thread_state?.lead_score ?? ''}
-              </div>
-
-              <div style={{ marginTop: 8, whiteSpace: 'pre-wrap' }}>{t.snippet}</div>
-            </div>
-          ))
+            )
+          })
         )}
       </div>
 

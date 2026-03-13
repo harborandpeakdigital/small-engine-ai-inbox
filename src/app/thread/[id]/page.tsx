@@ -35,6 +35,71 @@ type ThreadStateRow = {
   customer_address: string | null
   job_notes: string | null
   needs_human_review: boolean | null
+  is_job_opportunity: boolean | null
+  customer_intent: string | null
+  job_summary: string | null
+  estimated_job_value: number | null
+  value_confidence: number | null
+}
+
+function formatCurrency(value: number) {
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    maximumFractionDigits: 0,
+  }).format(value)
+}
+
+function estimateJobValue(leadType: string | null | undefined, urgency: string | null | undefined) {
+  if (leadType === 'estimate') return 6500
+  if (leadType === 'repair' && urgency === 'emergency') return 850
+  if (leadType === 'repair' && urgency === 'same_day') return 550
+  if (leadType === 'repair') return 350
+  if (leadType === 'maintenance') return 220
+  return 300
+}
+
+function getLeadTypeLabel(leadType: string | null | undefined) {
+  switch (leadType) {
+    case 'repair':
+      return 'Repair'
+    case 'estimate':
+      return 'Estimate / Install'
+    case 'maintenance':
+      return 'Maintenance'
+    default:
+      return 'Other'
+  }
+}
+
+function getUrgencyLabel(urgency: string | null | undefined) {
+  switch (urgency) {
+    case 'emergency':
+      return 'Emergency'
+    case 'same_day':
+      return 'Same day'
+    case 'normal':
+      return 'Normal'
+    default:
+      return '—'
+  }
+}
+
+function getCustomerIntentLabel(intent: string | null | undefined) {
+  switch (intent) {
+    case 'book_service':
+      return 'Book service'
+    case 'request_quote':
+      return 'Request quote'
+    case 'replacement_shopping':
+      return 'Replacement shopping'
+    case 'maintenance':
+      return 'Maintenance'
+    case 'support':
+      return 'Support'
+    default:
+      return 'Unknown'
+  }
 }
 
 export default function ThreadDetailPage() {
@@ -68,7 +133,7 @@ export default function ThreadDetailPage() {
       const { data: st, error: stErr } = await supabase
         .from('thread_state')
         .select(
-          'thread_id,org_id,status,is_lead,lead_score,lead_type,urgency,customer_name,customer_phone,customer_address,job_notes,needs_human_review'
+          'thread_id,org_id,status,is_lead,lead_score,lead_type,urgency,customer_name,customer_phone,customer_address,job_notes,needs_human_review,is_job_opportunity,customer_intent,job_summary,estimated_job_value,value_confidence'
         )
         .eq('thread_id', id)
         .limit(1)
@@ -303,6 +368,17 @@ export default function ThreadDetailPage() {
     return { bg: '#f3f4f6', fg: '#374151', label: `Lead score • ${leadScore}` }
   })()
 
+  const estimatedValue =
+    threadState?.estimated_job_value && threadState.estimated_job_value > 0
+      ? threadState.estimated_job_value
+      : threadState?.is_lead
+        ? estimateJobValue(threadState?.lead_type, threadState?.urgency)
+        : 0
+
+  const valueConfidence = threadState?.value_confidence ?? 0
+  const isPotentialJob = threadState?.is_job_opportunity === true || threadState?.is_lead === true
+  const needsAttention = threadState?.status === 'needs_review' || threadState?.needs_human_review === true
+
   return (
     <div style={{ padding: 16, maxWidth: 900, margin: '0 auto' }}>
       <button onClick={() => router.push('/')}>← Back</button>
@@ -315,80 +391,229 @@ export default function ThreadDetailPage() {
       </div>
 
       {threadState ? (
-        <div
-          style={{
-            border: '1px solid #e5e7eb',
-            borderRadius: 12,
-            padding: 12,
-            marginBottom: 16,
-            background: 'white',
-            boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
-          }}
-        >
+        <>
+          {isPotentialJob ? (
+            <div
+              style={{
+                border: '1px solid #86efac',
+                borderRadius: 14,
+                padding: 14,
+                marginBottom: 16,
+                background: 'linear-gradient(135deg, #ecfdf5 0%, #f0fdf4 100%)',
+                boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'flex-start',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                  marginBottom: 12,
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 800, color: '#047857', letterSpacing: 0.4 }}>
+                    POTENTIAL JOB
+                  </div>
+                  <div style={{ fontSize: 24, fontWeight: 800, color: '#111827', marginTop: 4 }}>
+                    {formatCurrency(estimatedValue)}
+                  </div>
+                  <div style={{ fontSize: 13, color: '#374151', marginTop: 4 }}>
+                    {threadState?.job_summary || 'Potential HVAC revenue opportunity'}
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <div
+                    style={{
+                      padding: '6px 10px',
+                      borderRadius: 999,
+                      background: scoreBadge.bg,
+                      color: scoreBadge.fg,
+                      fontSize: 12,
+                      fontWeight: 700,
+                    }}
+                  >
+                    {scoreBadge.label}
+                  </div>
+
+                  {needsAttention ? (
+                    <div
+                      style={{
+                        padding: '6px 10px',
+                        borderRadius: 999,
+                        background: '#fee2e2',
+                        color: '#991b1b',
+                        fontSize: 12,
+                        fontWeight: 700,
+                      }}
+                    >
+                      Needs response
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                  gap: 10,
+                }}
+              >
+                <div
+                  style={{
+                    background: 'white',
+                    border: '1px solid #d1fae5',
+                    borderRadius: 12,
+                    padding: 12,
+                  }}
+                >
+                  <div style={{ fontSize: 12, color: '#6b7280' }}>Job type</div>
+                  <div style={{ fontSize: 14, fontWeight: 700, marginTop: 4 }}>
+                    {getLeadTypeLabel(threadState.lead_type)}
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    background: 'white',
+                    border: '1px solid #d1fae5',
+                    borderRadius: 12,
+                    padding: 12,
+                  }}
+                >
+                  <div style={{ fontSize: 12, color: '#6b7280' }}>Customer intent</div>
+                  <div style={{ fontSize: 14, fontWeight: 700, marginTop: 4 }}>
+                    {getCustomerIntentLabel(threadState.customer_intent)}
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    background: 'white',
+                    border: '1px solid #d1fae5',
+                    borderRadius: 12,
+                    padding: 12,
+                  }}
+                >
+                  <div style={{ fontSize: 12, color: '#6b7280' }}>Urgency</div>
+                  <div style={{ fontSize: 14, fontWeight: 700, marginTop: 4 }}>
+                    {getUrgencyLabel(threadState.urgency)}
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    background: 'white',
+                    border: '1px solid #d1fae5',
+                    borderRadius: 12,
+                    padding: 12,
+                  }}
+                >
+                  <div style={{ fontSize: 12, color: '#6b7280' }}>Value confidence</div>
+                  <div style={{ fontSize: 14, fontWeight: 700, marginTop: 4 }}>{valueConfidence}%</div>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
           <div
             style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              gap: 10,
-              flexWrap: 'wrap',
-              marginBottom: 10,
+              border: '1px solid #e5e7eb',
+              borderRadius: 12,
+              padding: 12,
+              marginBottom: 16,
+              background: 'white',
+              boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
             }}
           >
-            <div style={{ fontSize: 15, fontWeight: 700 }}>Lead Summary</div>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 10,
+                flexWrap: 'wrap',
+                marginBottom: 10,
+              }}
+            >
+              <div style={{ fontSize: 15, fontWeight: 700 }}>Lead Summary</div>
+
+              <div
+                style={{
+                  padding: '6px 10px',
+                  borderRadius: 999,
+                  background: scoreBadge.bg,
+                  color: scoreBadge.fg,
+                  fontSize: 12,
+                  fontWeight: 700,
+                }}
+              >
+                {scoreBadge.label}
+              </div>
+            </div>
 
             <div
               style={{
-                padding: '6px 10px',
-                borderRadius: 999,
-                background: scoreBadge.bg,
-                color: scoreBadge.fg,
-                fontSize: 12,
-                fontWeight: 700,
+                display: 'grid',
+                gridTemplateColumns: '1fr 1fr',
+                gap: 10,
               }}
             >
-              {scoreBadge.label}
+              <div>
+                <div style={{ fontSize: 12, color: '#6b7280' }}>Customer</div>
+                <div style={{ fontSize: 14, fontWeight: 600 }}>{threadState.customer_name || '—'}</div>
+              </div>
+
+              <div>
+                <div style={{ fontSize: 12, color: '#6b7280' }}>Phone</div>
+                <div style={{ fontSize: 14, fontWeight: 600 }}>{threadState.customer_phone || '—'}</div>
+              </div>
+
+              <div>
+                <div style={{ fontSize: 12, color: '#6b7280' }}>Lead type</div>
+                <div style={{ fontSize: 14, fontWeight: 600 }}>{getLeadTypeLabel(threadState.lead_type)}</div>
+              </div>
+
+              <div>
+                <div style={{ fontSize: 12, color: '#6b7280' }}>Urgency</div>
+                <div style={{ fontSize: 14, fontWeight: 600 }}>{getUrgencyLabel(threadState.urgency)}</div>
+              </div>
+
+              <div>
+                <div style={{ fontSize: 12, color: '#6b7280' }}>Customer intent</div>
+                <div style={{ fontSize: 14, fontWeight: 600 }}>
+                  {getCustomerIntentLabel(threadState.customer_intent)}
+                </div>
+              </div>
+
+              <div>
+                <div style={{ fontSize: 12, color: '#6b7280' }}>Estimated value</div>
+                <div style={{ fontSize: 14, fontWeight: 700, color: '#065f46' }}>
+                  {estimatedValue > 0 ? formatCurrency(estimatedValue) : '—'}
+                </div>
+              </div>
+
+              <div style={{ gridColumn: '1 / -1' }}>
+                <div style={{ fontSize: 12, color: '#6b7280' }}>AI job summary</div>
+                <div style={{ fontSize: 14, whiteSpace: 'pre-wrap' }}>{threadState.job_summary || '—'}</div>
+              </div>
+
+              <div style={{ gridColumn: '1 / -1' }}>
+                <div style={{ fontSize: 12, color: '#6b7280' }}>Service address</div>
+                <div style={{ fontSize: 14, fontWeight: 600 }}>{threadState.customer_address || '—'}</div>
+              </div>
+
+              <div style={{ gridColumn: '1 / -1' }}>
+                <div style={{ fontSize: 12, color: '#6b7280' }}>Job notes</div>
+                <div style={{ fontSize: 14, whiteSpace: 'pre-wrap' }}>{threadState.job_notes || '—'}</div>
+              </div>
             </div>
           </div>
-
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: '1fr 1fr',
-              gap: 10,
-            }}
-          >
-            <div>
-              <div style={{ fontSize: 12, color: '#6b7280' }}>Customer</div>
-              <div style={{ fontSize: 14, fontWeight: 600 }}>{threadState.customer_name || '—'}</div>
-            </div>
-
-            <div>
-              <div style={{ fontSize: 12, color: '#6b7280' }}>Phone</div>
-              <div style={{ fontSize: 14, fontWeight: 600 }}>{threadState.customer_phone || '—'}</div>
-            </div>
-
-            <div>
-              <div style={{ fontSize: 12, color: '#6b7280' }}>Lead type</div>
-              <div style={{ fontSize: 14, fontWeight: 600 }}>{threadState.lead_type || '—'}</div>
-            </div>
-
-            <div>
-              <div style={{ fontSize: 12, color: '#6b7280' }}>Urgency</div>
-              <div style={{ fontSize: 14, fontWeight: 600 }}>{threadState.urgency || '—'}</div>
-            </div>
-
-            <div style={{ gridColumn: '1 / -1' }}>
-              <div style={{ fontSize: 12, color: '#6b7280' }}>Service address</div>
-              <div style={{ fontSize: 14, fontWeight: 600 }}>{threadState.customer_address || '—'}</div>
-            </div>
-
-            <div style={{ gridColumn: '1 / -1' }}>
-              <div style={{ fontSize: 12, color: '#6b7280' }}>Job notes</div>
-              <div style={{ fontSize: 14, whiteSpace: 'pre-wrap' }}>{threadState.job_notes || '—'}</div>
-            </div>
-          </div>
-        </div>
+        </>
       ) : null}
 
       <div style={{ border: '1px solid #ddd', borderRadius: 10, padding: 12, marginBottom: 16 }}>
@@ -401,6 +626,16 @@ export default function ThreadDetailPage() {
               disabled={loading}
             />
             Lead
+          </label>
+
+          <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <input
+              type="checkbox"
+              checked={threadState?.is_job_opportunity === true}
+              onChange={(e) => updateThreadState({ is_job_opportunity: e.target.checked })}
+              disabled={loading}
+            />
+            Potential job
           </label>
 
           <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
@@ -473,6 +708,63 @@ export default function ThreadDetailPage() {
             />
           </div>
 
+          <div>
+            <label style={{ display: 'block', fontSize: 12, opacity: 0.8 }}>Customer intent</label>
+            <select
+              value={threadState?.customer_intent ?? 'unknown'}
+              onChange={(e) =>
+                updateThreadState({
+                  customer_intent: e.target.value,
+                })
+              }
+              style={{ width: '100%', padding: 8, marginTop: 6 }}
+              disabled={loading}
+            >
+              <option value="unknown">unknown</option>
+              <option value="book_service">book_service</option>
+              <option value="request_quote">request_quote</option>
+              <option value="replacement_shopping">replacement_shopping</option>
+              <option value="maintenance">maintenance</option>
+              <option value="support">support</option>
+            </select>
+          </div>
+
+          <div>
+            <label style={{ display: 'block', fontSize: 12, opacity: 0.8 }}>Estimated job value</label>
+            <input
+              type="number"
+              value={threadState?.estimated_job_value ?? 0}
+              onChange={(e) =>
+                setThreadState((s) => ({
+                  ...(s ?? ({} as any)),
+                  estimated_job_value: Number(e.target.value || 0),
+                }))
+              }
+              onBlur={() => updateThreadState({ estimated_job_value: threadState?.estimated_job_value ?? 0 })}
+              style={{ width: '100%', padding: 8, marginTop: 6 }}
+              disabled={loading}
+            />
+          </div>
+
+          <div>
+            <label style={{ display: 'block', fontSize: 12, opacity: 0.8 }}>Value confidence</label>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              value={threadState?.value_confidence ?? 0}
+              onChange={(e) =>
+                setThreadState((s) => ({
+                  ...(s ?? ({} as any)),
+                  value_confidence: Number(e.target.value || 0),
+                }))
+              }
+              onBlur={() => updateThreadState({ value_confidence: threadState?.value_confidence ?? 0 })}
+              style={{ width: '100%', padding: 8, marginTop: 6 }}
+              disabled={loading}
+            />
+          </div>
+
           <div style={{ gridColumn: '1 / -1' }}>
             <label style={{ display: 'block', fontSize: 12, opacity: 0.8 }}>Service address</label>
             <input
@@ -481,6 +773,20 @@ export default function ThreadDetailPage() {
                 setThreadState((s) => ({ ...(s ?? ({} as any)), customer_address: e.target.value }))
               }
               onBlur={() => updateThreadState({ customer_address: threadState?.customer_address ?? null })}
+              style={{ width: '100%', padding: 8, marginTop: 6 }}
+              disabled={loading}
+            />
+          </div>
+
+          <div style={{ gridColumn: '1 / -1' }}>
+            <label style={{ display: 'block', fontSize: 12, opacity: 0.8 }}>AI job summary</label>
+            <textarea
+              value={threadState?.job_summary ?? ''}
+              onChange={(e) =>
+                setThreadState((s) => ({ ...(s ?? ({} as any)), job_summary: e.target.value }))
+              }
+              onBlur={() => updateThreadState({ job_summary: threadState?.job_summary ?? null })}
+              rows={2}
               style={{ width: '100%', padding: 8, marginTop: 6 }}
               disabled={loading}
             />
